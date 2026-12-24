@@ -28,7 +28,6 @@ void mybeep();
 bool
 CmdParser::openDofile(const string& dof)
 {
-   // TODO...
    if (_dofile != nullptr)
       if (!pushDofile()) return false;
    _dofile = std::make_unique<ifstream>(dof.c_str());
@@ -48,7 +47,6 @@ CmdParser::closeDofile()
    popDofile();
 }
 
-// Removed for TODO's
 // return false if stack overflow
 bool
 CmdParser::pushDofile()
@@ -67,7 +65,6 @@ CmdParser::pushDofile()
    return true;
 }
 
-// Removed for TODO's
 // return false if stack empty
 bool
 CmdParser::popDofile()
@@ -202,7 +199,6 @@ CmdParser::parseCmd(string& option)
    assert(!_history.empty());
    string str = _history.back();
 
-   // TODO...
    assert(str[0] != 0 && str[0] != ' ');
    size_t n = str.find(' ');
    string cmd = str.substr(0, n);
@@ -218,7 +214,6 @@ CmdParser::parseCmd(string& option)
    return e;
 }
 
-// Remove this function for TODO...
 //
 // This function is called by pressing 'Tab'.
 // It is to list the partially matched commands.
@@ -240,7 +235,6 @@ CmdParser::parseCmd(string& option)
 //    ==> Print a new line for every 5 commands
 //    ==> After printing, re-print the prompt and place the cursor back to
 //        original location (including ' ')
-//    [TODO] FIXED by Ric @ 10/22/2018
 //    ==> and reset _tabPressCount to 0
 //
 // 2. LIST ALL PARTIALLY MATCHED COMMANDS
@@ -256,7 +250,6 @@ CmdParser::parseCmd(string& option)
 //    [After Tab]
 //    HELp        HIStory       // List all the parially matched commands
 //    cmd> h$llo                // and then re-print the partial command
-//    [TODO] FIXED by Ric @ 10/22/2018
 //    ==> and reset _tabPressCount to 0
 //
 // 3. LIST THE SINGLY MATCHED COMMAND
@@ -306,7 +299,6 @@ CmdParser::parseCmd(string& option)
 //    ==> Print a new line for every 5 commands
 //    ==> After printing, re-print the prompt and place the cursor back to
 //        original location
-//    [TODO] FIXED by Ric @ 10/13/2018 --- 6.1 ---
 //    Considering the following cases in which prefix is empty:
 //    --- 6.1.1 ---
 //    [Before] if prefix is empty, and in this directory there are multiple
@@ -353,7 +345,6 @@ CmdParser::parseCmd(string& option)
 //    [Before] with a prefix and with a singly matched file
 //    cmd> help MustE$aa
 //    [After] insert the remaining of the matched file name followed by a ' '
-//    [TODO] FIXED by Ric @ 10-22-2018
 //    ==> and make a beep sound
 //    cmd> help MustExist.txt $aa
 //    ==> If "tab" is pressed again, make a beep sound and DO NOT re-print 
@@ -376,7 +367,6 @@ CmdParser::parseCmd(string& option)
 void
 CmdParser::listCmd(const string& str)
 {
-   // TODO...
    CmdMap::const_iterator bi, ei, ti;
    size_t b = str.find_first_not_of(' ');
    string cmd;
@@ -445,7 +435,6 @@ CmdParser::listCmd(const string& str)
    _tabPressCount = 0;
 }
 
-// Remove this function for TODO...
 // cmd is the command line with leading ' ' removed
 // There must be a ' ' in cmd
 //
@@ -530,7 +519,6 @@ CmdExec*
 CmdParser::getCmd(string cmd)
 {
    CmdExec* e = 0;
-   // TODO...
    // call CmdExec::checkOptCmd(const string&) if needed...
    for (unsigned i = 0, n = cmd.size(); i < n; ++i) {
       cmd[i] = toupper(cmd[i]);
@@ -638,7 +626,6 @@ CmdExec::errorOption(CmdOptionError err, const string& opt) const
    return CMD_EXEC_ERROR;
 }
 
-// Remove this function for TODO...
 //
 // Called by "getCmd()"
 // Check if "check" is a matched substring of "_optCmd"...

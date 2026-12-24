@@ -163,7 +163,6 @@ CmdParser::deleteChar()
 void
 CmdParser::insertChar(char ch, int repeat)
 {
-   // TODO...
    assert(repeat >= 1);
    char *tmp = _readBufEnd - 1;
    for (; tmp >= _readBufPtr; --tmp)

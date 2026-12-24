@@ -142,7 +142,6 @@ HistoryCmd::help() const
 //----------------------------------------------------------------------
 //    DOfile <(string file)>
 //----------------------------------------------------------------------
-// TODO: You DON'T need to modify this function!
 //       But you should modify CmdParser::openDofile(), etc, in order
 //       to support the following features.
 //

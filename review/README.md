@@ -1,5 +1,8 @@
 # 複習筆記：C++ class、記憶體、系統設計與現代 C++
 
+> **關於程式碼片段**：第 1–11 章的片段與檔名取自 v1.0.0（commit `8a1a994`）。之後 `CirMgr` 拆成 `Netlist`、`SimState` 等類別，
+> 演算法移到 `src/core/`，目前的架構看 [`docs/DESIGN.md`](../docs/DESIGN.md)。觀念（所有權、型別、多型）完全沒有變。
+
 這份筆記是給「做完專案之後，自己回頭複習」用的。每一章都對照 fraig 專案裡真實存在的程式碼，
 裡面的數字（`sizeof`、位址、輸出）都是實際編譯、執行過的結果。
 
@@ -382,7 +385,7 @@ dynamic_cast<CirAigGate*>(a) = non-null   (它是 AIG)
 
 ### 3.10 階段 7 實作：讓型別只代表一種東西
 
-完整設計在 `docs/TYPES.md`。這一節挑出專案裡真實的改動，每一個都對應一個 C++ 觀念。
+目前的設計在 `docs/DESIGN.md` 第 3 節。這一節挑出專案裡真實的改動，每一個都對應一個 C++ 觀念。
 
 **1. `explicit` 建構子：整數不是邊**
 
@@ -575,7 +578,7 @@ bool isInv() const { return (_gateV & AIG_NEG_FANIN); }   // 取最低 bit
 
 ### 4.8 階段 8 實作：去除全域狀態
 
-完整設計在 `docs/GLOBALS.md`。
+目前的設計在 `docs/DESIGN.md` 第 3 節。
 
 **1. 全域變數真正的問題：簽名說謊**
 
@@ -1215,7 +1218,7 @@ private:
 
 ### 8.2.1 階段 6 實作：專案裡真實的改動
 
-完整的設計與取捨在 `docs/OWNERSHIP.md`。這裡挑出最值得學的幾處，都是專案裡真的程式碼。
+目前的設計在 `docs/DESIGN.md` 第 3 節。這裡挑出最值得學的幾處，都是專案裡真的程式碼。
 看「改之前」可以用 `git log -p` 找階段 6 的 commit。
 
 **1. 所有權寫在型別上**
@@ -1806,7 +1809,7 @@ CI 偵測到 tag，自動建置並把執行檔附到 GitHub Release。這樣「�
 | `README.md` | 第一次看到專案的人 | 這是什麼？怎麼建置、怎麼用？ |
 | `docs/report.pdf`（原始檔 `docs/report/report.html`） | 想了解設計的人 | 架構、類別關係、演算法、正確性、效能 |
 | `docs/DESIGN.md` | 要改程式的人 | 每個指令怎麼做、資料結構的細節 |
-| `docs/OWNERSHIP.md`、`TYPES.md`、`GLOBALS.md` | 要改程式的人 | 某個設計決定**為什麼**這樣做（業界稱為 ADR，Architecture Decision Record） |
+| `docs/DESIGN.md` 第 3 節 | 要改程式的人 | 某個設計決定**為什麼**這樣做（業界稱為 ADR，Architecture Decision Record） |
 | `docs/benchmarks.md` | 要改效能的人 | 現在多快、怎麼量、每個優化的證據 |
 | `CLAUDE.md` | AI 協作者 | 專案慣例、協作方式、不能做的事 |
 | 程式碼註解 | 讀那段程式的人 | 這段程式為什麼這樣寫（不是在做什麼） |

@@ -1,17 +1,17 @@
-// CirMgr: reading, and the internal invariants after every editing command.
+// Reading, and the internal invariants of the netlist after every command.
 #include <algorithm>
 #include <random>
 #include <tuple>
 #include <gtest/gtest.h>
-#include "cirGate.h"
+#include "aagReader.h"
 #include "test_util.h"
 
 // Lets a test break a netlist on purpose, to check that checkInvariants()
-// notices.  (CirMgr declares it a friend; nothing else uses it.)
-struct CirMgrTestPeer
+// notices.  (Netlist declares it a friend; nothing else uses it.)
+struct NetlistTestPeer
 {
-   static GateList& fanouts(CirMgr& m, unsigned id) { return m._fanoutInfo[id]; }
-   static GateList& dfs(CirMgr& m) { return m._dfsList; }
+   static GateList& fanouts(Netlist& n, unsigned id) { return n._fanouts[id]; }
+   static GateList& dfs(Netlist& n) { return n._dfsList; }
 };
 
 // PIs 1, 2;  gate 3 = 1 & 2;  gate 4 = !1 & 5, where 5 is never defined
@@ -28,31 +28,31 @@ TEST(CirMgrRead, BuildsEdgesAndFanouts)
 {
    std::unique_ptr<CirMgr> m = readAagText(kSmall);
    ASSERT_TRUE(m);
-   EXPECT_EQ(m->checkInvariants(), "");
+   const Netlist& n = m->netlist();
+   EXPECT_EQ(n.checkInvariants(), "");
 
-   const CirAigGate* g4 = m->getGate(4)->asAig();
+   const CirAigGate* g4 = n.gate(4)->asAig();
    ASSERT_TRUE(g4);
-   EXPECT_EQ(g4->in0(), CirGateV(m->getGate(1), true));   // literal 3 = !1
-   EXPECT_TRUE(m->getGate(5)->isUndef());                 // literal 10 was never defined
+   EXPECT_EQ(g4->in0(), CirGateV(n.gate(1), true));   // literal 3 = !1
+   EXPECT_TRUE(n.gate(5)->isUndef());                 // literal 10 was never defined
    EXPECT_TRUE(g4->in1().isFloat());
-   EXPECT_EQ(m->getPo(0)->in0(), CirGateV(m->getGate(4), true));   // literal 9 = !4
-   EXPECT_EQ(m->getFanouts(1).size(), 2u);                // gates 3 and 4
-   EXPECT_EQ(m->getNumAigs(), 2u);
+   EXPECT_EQ(n.pos()[0]->in0(), CirGateV(n.gate(4), true));   // literal 9 = !4
+   EXPECT_EQ(n.fanouts(1).size(), 2u);                // gates 3 and 4
+   EXPECT_EQ(n.numAigs(), 2u);
 }
 
-// Stage 7 removed the global cirMgr from reading: two managers can read
-// two circuits at the same time without seeing each other.
+// Two circuits can exist at the same time without seeing each other.
 TEST(CirMgrRead, TwoManagersAreIndependent)
 {
    std::unique_ptr<CirMgr> a = readAagFile("tests.fraig/sim01.aag");
    std::unique_ptr<CirMgr> b = readAagFile("tests.fraig/ISCAS85/C17.aag");
    ASSERT_TRUE(a);
    ASSERT_TRUE(b);
-   EXPECT_EQ(a->checkInvariants(), "");
-   EXPECT_EQ(b->checkInvariants(), "");
-   EXPECT_NE(a->const0(), b->const0());    // stage 6: not one static CONST gate
+   EXPECT_EQ(a->netlist().checkInvariants(), "");
+   EXPECT_EQ(b->netlist().checkInvariants(), "");
+   EXPECT_NE(a->netlist().const0(), b->netlist().const0());
    b.reset();                              // freeing one ...
-   EXPECT_EQ(a->checkInvariants(), "");    // ... does not touch the other
+   EXPECT_EQ(a->netlist().checkInvariants(), "");    // ... does not touch the other
 }
 
 TEST(CirMgrRead, RejectsBadFiles)
@@ -63,19 +63,58 @@ TEST(CirMgrRead, RejectsBadFiles)
 
 TEST(CheckInvariants, NoticesABrokenFanoutList)
 {
-   std::unique_ptr<CirMgr> m = readAagText(kSmall);
-   ASSERT_TRUE(m);
-   CirMgrTestPeer::fanouts(*m, 1).pop_back();
-   EXPECT_NE(m->checkInvariants(), "");
+   std::unique_ptr<Netlist> n = readAag(kSmall);
+   ASSERT_TRUE(n);
+   NetlistTestPeer::fanouts(*n, 1).pop_back();
+   EXPECT_NE(n->checkInvariants(), "");
 }
 
 TEST(CheckInvariants, NoticesABadDfsOrder)
 {
-   std::unique_ptr<CirMgr> m = readAagText(kSmall);
-   ASSERT_TRUE(m);
-   GateList& dfs = CirMgrTestPeer::dfs(*m);
+   std::unique_ptr<Netlist> n = readAag(kSmall);
+   ASSERT_TRUE(n);
+   GateList& dfs = NetlistTestPeer::dfs(*n);
    std::reverse(dfs.begin(), dfs.end());   // fanouts before fanins
-   EXPECT_NE(m->checkInvariants(), "");
+   EXPECT_NE(n->checkInvariants(), "");
+}
+
+// --- editing -----------------------------------------------------------------
+
+TEST(NetlistEdit, RemovedGatesStayUsableUntilCommit)
+{
+   std::unique_ptr<Netlist> n = readAag(kSmall);
+   ASSERT_TRUE(n);
+   CirGate* const g3 = n->gate(3);          // unused
+   n->remove(g3);
+   EXPECT_EQ(n->gate(3), nullptr);          // no longer in the netlist...
+   EXPECT_EQ(g3->getGid(), 3u);             // ...but the pointer is still valid
+   n->commit();
+   EXPECT_EQ(n->checkInvariants(), "");
+   EXPECT_EQ(n->numAigs(), 1u);
+}
+
+TEST(NetlistEdit, MergeMovesTheFanoutsAndKeepsPhases)
+{
+   std::unique_ptr<Netlist> n = readAag(kSmall);
+   ASSERT_TRUE(n);
+   n->merge(n->gate(4), CirGateV(n->gate(2), true));       // 4 := !2, and the PO was !4
+   n->commit();
+   EXPECT_EQ(n->checkInvariants(), "");
+   EXPECT_EQ(n->pos()[0]->in0(), CirGateV(n->gate(2)));
+   EXPECT_EQ(n->gate(5), nullptr);          // the UNDEF gate has no user any more
+}
+
+// A chain of 200000 gates: nothing may recurse once per level.
+TEST(NetlistEdit, DeepCircuits)
+{
+   const unsigned len = 200000;
+   std::ostringstream os;
+   os << "aag " << len + 2 << " 2 0 1 " << len << "\n2\n4\n" << 2 * (len + 2) << "\n";
+   for (unsigned i = 0; i < len; ++i) os << 2 * (i + 3) << " " << (i ? 2 * (i + 2) : 2) << " " << 4 + i % 2 << "\n";
+   std::unique_ptr<CirMgr> m = readAagText(os.str());
+   ASSERT_TRUE(m);
+   { Quiet q; m->simulateRandom(); m->fraig(); }
+   EXPECT_TRUE(m->netlist().pos()[0]->in0().gate()->isConst());     // a & b & !b & ... = 0
 }
 
 // --- every editing command keeps the invariants ------------------------------
@@ -85,7 +124,7 @@ template <class Command>
 void runAndCheck(CirMgr& m, const char* what, Command cmd)
 {
    { Quiet q; cmd(m); }
-   EXPECT_EQ(m.checkInvariants(), "") << "after " << what;
+   EXPECT_EQ(m.netlist().checkInvariants(), "") << "after " << what;
 }
 
 void allCommands(CirMgr& m)
@@ -93,7 +132,7 @@ void allCommands(CirMgr& m)
    runAndCheck(m, "sweep",     [](CirMgr& c) { c.sweep(); });
    runAndCheck(m, "optimize",  [](CirMgr& c) { c.optimize(); });
    runAndCheck(m, "strash",    [](CirMgr& c) { c.strash(); });
-   runAndCheck(m, "random sim",[](CirMgr& c) { c.randomSim(); });
+   runAndCheck(m, "random sim",[](CirMgr& c) { c.simulateRandom(); });
    runAndCheck(m, "fraig",     [](CirMgr& c) { c.fraig(); });
    runAndCheck(m, "sweep",     [](CirMgr& c) { c.sweep(); });
    runAndCheck(m, "optimize",  [](CirMgr& c) { c.optimize(); });
@@ -105,7 +144,7 @@ TEST_P(EveryCommand, KeepsInvariants)
 {
    std::unique_ptr<CirMgr> m = readAagFile(GetParam());
    ASSERT_TRUE(m) << GetParam();
-   EXPECT_EQ(m->checkInvariants(), "");
+   EXPECT_EQ(m->netlist().checkInvariants(), "");
    allCommands(*m);
 }
 
@@ -157,13 +196,13 @@ TEST(EveryCommandRandom, KeepsInvariants)
    for (unsigned seed = 1; seed <= 300; ++seed) {
       std::unique_ptr<CirMgr> m = readAagText(randomAag(seed));
       ASSERT_TRUE(m) << "seed " << seed << "\n" << randomAag(seed);
-      ASSERT_EQ(m->checkInvariants(), "") << "seed " << seed;
+      ASSERT_EQ(m->netlist().checkInvariants(), "") << "seed " << seed;
       allCommands(*m);
       if (::testing::Test::HasFailure()) { ADD_FAILURE() << "seed " << seed << "\n" << randomAag(seed); return; }
    }
 }
 
-// --- flow rules (stage 8: they belong to the circuit, see CirMgr::whyNot) ---
+// --- flow rules (see CirMgr::whyNot) ---
 
 TEST(FlowRules, FollowTheSpec)
 {
@@ -176,7 +215,7 @@ TEST(FlowRules, FollowTheSpec)
    { Quiet q; m->strash(); }
    EXPECT_EQ(m->whyNot(CirStep::Strash), std::optional<std::string_view>("Error: circuit has been strashed!!"));
 
-   { Quiet q; m->randomSim(); }
+   { Quiet q; m->simulateRandom(); }
    EXPECT_STREQ(m->stageName(), "SIMULATE");
    const char* simulated = "Error: circuit has been simulated!! Do \"CIRFraig\" first!!";
    EXPECT_EQ(m->whyNot(CirStep::Optimize), std::optional<std::string_view>(simulated));
@@ -184,13 +223,12 @@ TEST(FlowRules, FollowTheSpec)
    EXPECT_FALSE(m->whyNot(CirStep::Fraig).has_value());
 }
 
-// fraig() strashes internally; that must not count as a CIRSTRash step
-// (a bug found while moving the rules into CirMgr in stage 8).
+// fraig also merges by structure; that must not count as a CIRSTRash step.
 TEST(FlowRules, FraigDoesNotCountAsStrash)
 {
    std::unique_ptr<CirMgr> m = readAagFile("tests.fraig/sim05.aag");
    ASSERT_TRUE(m);
-   { Quiet q; m->randomSim(); m->fraig(); }
+   { Quiet q; m->simulateRandom(); m->fraig(); }
    EXPECT_STREQ(m->stageName(), "FRAIG");
    EXPECT_FALSE(m->whyNot(CirStep::Strash).has_value());
    EXPECT_FALSE(m->whyNot(CirStep::Optimize).has_value());
@@ -202,7 +240,7 @@ TEST(FlowRules, PerCircuit)
    std::unique_ptr<CirMgr> a = readAagFile("tests.fraig/sim05.aag");
    std::unique_ptr<CirMgr> b = readAagFile("tests.fraig/sim05.aag");
    ASSERT_TRUE(a && b);
-   { Quiet q; a->randomSim(); }
+   { Quiet q; a->simulateRandom(); }
    EXPECT_STREQ(a->stageName(), "SIMULATE");
    EXPECT_STREQ(b->stageName(), "READ");
 }

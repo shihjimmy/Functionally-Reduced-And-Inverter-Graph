@@ -7,7 +7,7 @@
 #ifndef CIR_SESSION_H
 #define CIR_SESSION_H
 
-// Stage 8 replaced the global "cirMgr" with this object.  main() owns one
+// The program's "current circuit" (there is no global variable).  main() owns one
 // CirSession; every cir command keeps a reference to it (a reference, not a
 // pointer: it always exists and outlives the commands, which main() also
 // owns through the CmdParser).

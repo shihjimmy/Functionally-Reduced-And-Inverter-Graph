@@ -12,15 +12,14 @@
 #include <algorithm>
 #include <fstream>
 #include <sstream>
-#include "cirVerify.h"
-#include "cirMgr.h"
-#include "cirGate.h"
+#include "aagWriter.h"
 #include "cirCmd.h"
+#include "cirMgr.h"
+#include "cirReport.h"
+#include "cirVerify.h"
 #include "util.h"
 
 using namespace std;
-
-extern int effLimit;
 
 bool
 initCirCmd(CmdParser& parser, CirSession& session)
@@ -81,9 +80,8 @@ CirReadCmd::exec(const string& option)
          return CMD_EXEC_ERROR;
       }
    }
-   unique_ptr<CirMgr> c = std::make_unique<CirMgr>();
-   if (!c->readCircuit(fileName))
-      return CMD_EXEC_ERROR;          // "c" is freed; the session has no circuit
+   unique_ptr<CirMgr> c = CirMgr::fromFile(fileName);
+   if (!c) return CMD_EXEC_ERROR;     // the session has no circuit then
    _session.setCircuit(std::move(c));
 
    return CMD_EXEC_DONE;
@@ -118,17 +116,17 @@ CirPrintCmd::exec(const string& option)
       return CMD_EXEC_ERROR;
    }
    if (token.empty() || myStrNCmp("-Summary", token, 2) == 0)
-      circuit()->printSummary();
+      printSummary(cout, circuit()->netlist());
    else if (myStrNCmp("-Netlist", token, 2) == 0)
-      circuit()->printNetlist();
+      printNetlist(cout, circuit()->netlist());
    else if (myStrNCmp("-PI", token, 3) == 0)
-      circuit()->printPIs();
+      printPIs(cout, circuit()->netlist());
    else if (myStrNCmp("-PO", token, 3) == 0)
-      circuit()->printPOs();
+      printPOs(cout, circuit()->netlist());
    else if (myStrNCmp("-FLoating", token, 3) == 0)
-      circuit()->printFloatGates();
+      printFloatGates(cout, circuit()->netlist());
    else if (myStrNCmp("-FECpairs", token, 4) == 0)
-      circuit()->printFECPairs();
+      printFecGroups(cout, circuit()->sim());
    else
       return CmdExec::errorOption(CMD_OPT_ILLEGAL, token);
 
@@ -187,7 +185,7 @@ CirGateCmd::exec(const string& option)
       else if (!thisGate) {
          if (!myStr2Int(options[i], gateId) || gateId < 0)
             return CmdExec::errorOption(CMD_OPT_ILLEGAL, options[i]);
-         thisGate = circuit()->getGate(gateId);
+         thisGate = circuit()->netlist().gate(gateId);
          if (!thisGate) {
             cerr << "Error: Gate(" << gateId << ") not found!!" << endl;
             return CmdExec::errorOption(CMD_OPT_ILLEGAL, options[0]);
@@ -212,11 +210,11 @@ CirGateCmd::exec(const string& option)
    }
 
    if (doFanin)
-      thisGate->reportFanin(level);
+      printFaninTree(cout, circuit()->netlist(), *thisGate, level);
    else if (doFanout)
-      thisGate->reportFanout(*circuit(), level);
+      printFanoutTree(cout, circuit()->netlist(), *thisGate, level);
    else
-      thisGate->reportGate(*circuit());
+      printGateInfo(cout, circuit()->sim(), *thisGate);
 
    return CMD_EXEC_DONE;
 }
@@ -398,16 +396,10 @@ CirSimCmd::exec(const string& option)
    if (!doRandom && !doFile)
       return CmdExec::errorOption(CMD_OPT_MISSING, "");
 
-   if (doLog)
-      circuit()->setSimLog(&logFile);
-   else circuit()->setSimLog(0);
+   ostream* const log = doLog ? &logFile : nullptr;
+   if (doRandom) circuit()->simulateRandom(log);
+   else          circuit()->simulateFile(patternFile, log);
 
-   if (doRandom)
-      circuit()->randomSim();
-   else
-      circuit()->fileSim(patternFile);
-   circuit()->setSimLog(0);
-   
    return CMD_EXEC_DONE;
 }
 
@@ -479,7 +471,7 @@ CirWriteCmd::exec(const string& option)
    CmdExec::lexOptions(option, options);
 
    if (options.empty()) {
-      circuit()->writeAag(cout);
+      writeAag(cout, circuit()->netlist());
       return CMD_EXEC_DONE;
    }
    bool hasFile = false;
@@ -500,7 +492,7 @@ CirWriteCmd::exec(const string& option)
       else if (myStr2Int(options[i], gateId) && gateId >= 0) {
          if (thisGate != NULL)
             return CmdExec::errorOption(CMD_OPT_EXTRA, options[i]);
-         thisGate = circuit()->getGate(gateId);
+         thisGate = circuit()->netlist().gate(gateId);
          if (!thisGate) {
             cerr << "Error: Gate(" << gateId << ") not found!!" << endl;
             return CmdExec::errorOption(CMD_OPT_ILLEGAL, options[i]);
@@ -515,10 +507,10 @@ CirWriteCmd::exec(const string& option)
 
    if (!thisGate) {
       assert (hasFile);
-      circuit()->writeAag(outfile);
+      writeAag(outfile, circuit()->netlist());
    }
-   else if (hasFile) circuit()->writeGate(outfile, thisGate);
-   else circuit()->writeGate(cout, thisGate);
+   else if (hasFile) writeAagCone(outfile, circuit()->netlist(), thisGate);
+   else writeAagCone(cout, circuit()->netlist(), thisGate);
 
    return CMD_EXEC_DONE;
 }
@@ -551,7 +543,7 @@ CirJsonCmd::exec(const string& option)
    // The flow stage tells the GUI which commands are allowed next.
    cout << "{\"stage\":\"" << (circuit() ? circuit()->stageName() : "INIT")
         << "\",\"circuit\":";
-   if (circuit()) circuit()->writeJson(cout);
+   if (circuit()) writeJson(cout, circuit()->netlist(), circuit()->sim());
    else cout << "null";
    cout << "}" << endl;
    return CMD_EXEC_DONE;
@@ -600,7 +592,7 @@ CirVerifyCmd::exec(const string& option)
    }
 
    ostringstream current;
-   circuit()->writeAag(current);
+   writeAag(current, circuit()->netlist());
 
    cout << "Verifying against \"" << refName << "\"..." << endl;
    size_t shown = 0;   // length of the progress text on screen

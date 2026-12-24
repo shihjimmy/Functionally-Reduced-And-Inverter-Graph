@@ -1,186 +1,107 @@
 /****************************************************************************
   FileName     [ cirOpt.cpp ]
   PackageName  [ cir ]
-  Synopsis     [ Define cir optimization functions ]
+  Synopsis     [ Sweep, optimize and strash ]
   Author       [ Chung-Yang (Ric) Huang ]
   Copyright    [ Copyleft(c) 2008-present LaDs(III), GIEE, NTU, Taiwan ]
 ****************************************************************************/
 
-#include <cassert>
-#include "cirMgr.h"
-#include "cirGate.h"
-#include "util.h"
+// Each command walks the netlist once and calls Netlist::merge() / remove();
+// Netlist does the bookkeeping.  optimize and strash walk a COPY of the DFS
+// list: merging does not change the copy, and removed gates stay in memory
+// until commit().
 
-using namespace std;
+#include "cirOpt.h"
 
-/**************************************************************************
-   How the netlist is edited
-   -------------------------
-   Every command that changes the circuit (sweep, optimize, strash, fraig)
-   uses the same three primitives, so the bookkeeping lives in one place:
+#include <algorithm>
+#include <iostream>
+#include <unordered_map>
 
-   mergeGate(old, driver)  every fanout of "old" is re-pointed to "driver"
-                           (with phase), then "old" is retired.
-   retireGate(g)           g is unlinked from its fanins' fanout lists, and
-                           its ownership moves from _gates to _retired: it
-                           is not freed until freeRetired(). Borrowed
-                           pointers to it (e.g. in a copy of _dfsList that
-                           we are still walking) stay valid until then.
-   rebuildDerivedLists()   recomputes everything that is derived from the
-                           netlist: DFS list, UNDEF / floating / unused lists.
+using std::cout;
 
-   Cost: each fanout entry is moved once, and removing an entry from a
-   fanout list costs O(fanout degree), so every command is linear in the
-   number of edges.
-**************************************************************************/
-
-/***************************************************/
-/*   Private member functions for netlist editing  */
-/***************************************************/
-// Remove ONE occurrence of "fanout" from the fanout list of "driver",
-// keeping the order of the remaining entries (it is visible in "cirg -fo").
-void
-CirMgr::removeFanout(CirGate* driver, CirGate* fanout)
+void sweep(Netlist& netlist)
 {
-   GateList& fanouts = _fanoutInfo[driver->getGid()];
-   for (size_t i = 0; i < fanouts.size(); ++i)
-      if (fanouts[i] == fanout) {
-         fanouts.erase(fanouts.begin() + i);
-         return;
-      }
-}
-
-void
-CirMgr::retireGate(CirGate* g)
-{
-   for (unsigned i = 0; i < g->numFanins(); ++i)
-      removeFanout(g->fanin(i).gate(), g);
-   const unsigned id = g->getGid();
-   clearList(_fanoutInfo[id]);
-   if (g->isAig()) --_header.numAig;
-   assert(_gates[id].get() == g);
-   _retired.push_back(std::move(_gates[id]));   // _gates[id] is now empty
-}
-
-// Replace "oldGate" by "newDriver" everywhere, then retire "oldGate".
-void
-CirMgr::mergeGate(CirGate* oldGate, const CirGateV& newDriver)
-{
-   CirGate* newGate = newDriver.gate();
-   const bool inv = newDriver.isInv();
-   assert(newGate != oldGate);
-
-   // Detach first, so a fanout list never contains "oldGate" after we
-   // move its fanouts (newGate may be one of oldGate's own fanins).
-   GateList movedFanouts;
-   movedFanouts.swap(_fanoutInfo[oldGate->getGid()]);
-   retireGate(oldGate);
-
-   GateList& newFanouts = _fanoutInfo[newGate->getGid()];
-   for (CirGate* fo : movedFanouts) {
-      fo->replaceFanin(oldGate, newGate, inv);
-      newFanouts.push_back(fo);
+   std::vector<char> used(netlist.numIds(), 0);
+   for (const CirGate* g : netlist.dfsList()) {
+      used[g->getGid()] = 1;
+      // UNDEF gates are not in the DFS list, only their fanouts are.
+      for (unsigned i = 0; i < g->numFanins(); ++i) used[g->fanin(i).gateId()] = 1;
    }
-}
-
-void
-CirMgr::freeRetired()
-{
-   _retired.clear();   // the unique_ptrs free the gates
-   _retired.shrink_to_fit();
-}
-
-// Mark (with the global ref) every gate reachable from the POs, including
-// UNDEF gates, which are reachable but never stored in _dfsList.
-void
-CirMgr::markDfsCone() const
-{
-   CirGate::setGlobalRef();
-   for (CirGate* g : _dfsList) {
-      g->setToGlobalRef();
-      for (unsigned i = 0; i < g->numFanins(); ++i)
-         g->fanin(i).gate()->setToGlobalRef();
-   }
-}
-
-// An UNDEF gate exists only because some gate referred to it; when nobody
-// refers to it any more it is deleted. Then all derived lists are rebuilt.
-void
-CirMgr::rebuildDerivedLists()
-{
-   clearList(_undefList);
-   for (unsigned id = 1, n = getNumTots(); id < n; ++id) {
-      CirGate* g = getGate(id);
-      if (!g || !g->isUndef()) continue;
-      if (_fanoutInfo[id].empty()) retireGate(g);
-      else _undefList.push_back(id);
-   }
-   freeRetired();
-   genDfsList();
-   checkFloatList();
-   checkUnusedList();
-}
-
-/**************************************************/
-/*   Public member functions about optimization   */
-/**************************************************/
-// Remove every AIG / UNDEF gate that cannot be reached from the POs.
-// PIs, POs and CONST are never removed. The DFS list does not change.
-void
-CirMgr::sweep()
-{
-   markDfsCone();
-   for (unsigned id = 1, n = getNumTots(); id < n; ++id) {
-      CirGate* g = getGate(id);
-      if (!g || g->isGlobalRef()) continue;
-      if (!g->isAig() && !g->isUndef()) continue;
+   for (unsigned id = 1; id <= netlist.maxVar(); ++id) {
+      CirGate* const g = netlist.gate(id);
+      if (!g || used[id] || !(g->isAig() || g->isUndef())) continue;
       cout << "Sweeping: " << g->typeName() << "(" << id << ") removed...\n";
-      retireGate(g);
+      netlist.remove(g);
    }
-   rebuildDerivedLists();
+   netlist.commit();
 }
 
-// Constant propagation and trivial AND simplification, gate by gate in
-// DFS order. Because fanins come before fanouts in DFS order, a gate's
-// fanins are already in their final form when the gate is visited, so one
-// pass is enough.
-void
-CirMgr::optimize()
+namespace {
+
+// What AND(a, b) simplifies to, or the null edge:
+//    1 & b = b     0 & b = 0     a & a = a     a & !a = 0
+CirGateV simplified(CirGateV a, CirGateV b, CirGateV zero)
 {
-   assert(!whyNot(CirStep::Optimize));
-   _lastStep = CirStep::Optimize;
-   const GateList dfs = _dfsList;   // copy: retired gates stay valid in it
+   if (a.gate()->isConst()) return a.isInv() ? b : zero;
+   if (b.gate()->isConst()) return b.isInv() ? a : zero;
+   if (a == b)  return a;
+   if (a == ~b) return zero;
+   return CirGateV();
+}
+
+} // namespace
+
+// One pass is enough: in DFS order the fanins of a gate are final when the
+// gate is reached.
+void optimize(Netlist& netlist)
+{
+   const CirGateV zero(netlist.const0());
+   const GateList dfs = netlist.dfsList();
    for (CirGate* g : dfs) {
-      const CirAigGate* aig = g->asAig();
+      const CirAigGate* const aig = g->asAig();
       if (!aig) continue;
-      CirGateV result;
-      if (!simplifyAig(aig, result)) continue;
-      cout << "Simplifying: " << (result.isInv() ? "!" : "")
-           << result.gate()->getGid() << " merging " << g->getGid()
-           << "...\n";
-      mergeGate(g, result);
+      const CirGateV result = simplified(aig->in0(), aig->in1(), zero);
+      if (!result) continue;
+      cout << "Simplifying: " << (result.isInv() ? "!" : "") << result.gateId()
+           << " merging " << g->getGid() << "...\n";
+      netlist.merge(g, result);
    }
-   rebuildDerivedLists();
+   netlist.commit();
 }
 
-/***************************************************/
-/*   Private member functions about optimization   */
-/***************************************************/
-// The four rules of CIROPTimize, for g = AND(a, b):
-//   a == 1   =>  g = b          a == 0   =>  g = 0
-//   a == b   =>  g = a          a == !b  =>  g = 0
-// (and the same with a and b swapped). Returns false if none applies.
-bool
-CirMgr::simplifyAig(const CirAigGate* g, CirGateV& result) const
-{
-   const CirGateV a = g->in0(), b = g->in1();
-   const CirGateV zero(const0());
+namespace {
 
-   if (a.gate()->isConst()) { result = a.isInv() ? b : zero; return true; }
-   if (b.gate()->isConst()) { result = b.isInv() ? a : zero; return true; }
-   if (a.gate() == b.gate()) {
-      result = (a.isInv() == b.isInv()) ? a : zero;
-      return true;
+// The two fanins in a fixed order, so that AND(a, b) and AND(b, a) are equal.
+struct FaninPair
+{
+   std::uintptr_t low, high;
+   explicit FaninPair(const CirAigGate& g)
+      : low(std::min(g.in0().bits(), g.in1().bits())), high(std::max(g.in0().bits(), g.in1().bits())) {}
+   bool operator==(const FaninPair& o) const { return low == o.low && high == o.high; }
+};
+
+struct FaninPairHash
+{
+   size_t operator()(const FaninPair& p) const {
+      return p.low * 0x9E3779B97F4A7C15ULL ^ (p.high + (p.high >> 17)); }
+};
+
+} // namespace
+
+// Fanins first again: two gates that become identical because of an earlier
+// merge are found in the same pass.
+void strash(Netlist& netlist)
+{
+   std::unordered_map<FaninPair, CirGate*, FaninPairHash> table;
+   table.reserve(netlist.dfsList().size());
+   const GateList dfs = netlist.dfsList();
+   for (CirGate* g : dfs) {
+      const CirAigGate* const aig = g->asAig();
+      if (!aig) continue;
+      const auto [it, isNew] = table.try_emplace(FaninPair(*aig), g);
+      if (isNew) continue;
+      cout << "Strashing: " << it->second->getGid() << " merging " << g->getGid() << "...\n";
+      netlist.merge(g, CirGateV(it->second));
    }
-   return false;
+   netlist.commit();
 }

@@ -11,9 +11,9 @@ Circuit Statistics
 ==================
   PI          60
   PO          26
-  AIG        315
+  AIG        314
 ------------------
-  Total      401
+  Total      400
 
 fraig> cirv
 Verifying against "tests.fraig/ISCAS85/C880.aag"...

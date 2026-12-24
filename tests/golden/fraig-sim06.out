@@ -11,13 +11,13 @@ Circuit Statistics
 ==================
   PI           4
   PO        2176
-  AIG       2625
+  AIG       2622
 ------------------
-  Total     4805
+  Total     4802
 
 fraig> cirv
 Verifying against "tests.fraig/sim06.aag"...
-2176 outputs: 436 identical by structure, 1740 proven by SAT, 0 different.
+2176 outputs: 433 identical by structure, 1743 proven by SAT, 0 different.
 Result: EQUIVALENT
 
 fraig> q -f

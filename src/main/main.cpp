@@ -30,7 +30,7 @@ myexit()
    exit(-1);
 }
 
-// Stage 8: the program's state lives here, in main(), not in globals.
+// The program's state lives here, in main(), not in globals.
 //   session  the current circuit (the cir commands keep a reference to it)
 //   parser   owns every command object (some keep a reference to it)
 // "session" is declared first so that it is destroyed after "parser":

@@ -15,9 +15,9 @@ Circuit Statistics
 ==================
   PI           4
   PO         195
-  AIG       1175
+  AIG       1171
 ------------------
-  Total     1374
+  Total     1370
 
 fraig> cirv
 Verifying against "tests.fraig/sim07.aag"...

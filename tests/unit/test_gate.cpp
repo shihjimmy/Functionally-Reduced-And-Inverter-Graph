@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include "cirGate.h"
 
-// The point of stage 7: an integer is not an edge.  These are compile-time
+// An integer is not an edge.  These are compile-time
 // facts; if someone adds an implicit conversion back, this file stops compiling.
 static_assert(!std::is_convertible<size_t, CirGateV>::value,
               "an integer must not convert to an edge implicitly");
@@ -13,8 +13,8 @@ static_assert(!std::is_convertible<CirGateV, bool>::value,
               "an edge is not a bool (only explicit tests like if (e))");
 static_assert(sizeof(CirGateV) == sizeof(void*), "an edge is one pointer");
 // AIG gates are most of a circuit.  On 64-bit Linux (gcc and clang use the
-// same layout rules) one is 64 bytes; adding a field in the wrong place adds 8.
-static_assert(sizeof(void*) != 8 || sizeof(CirAigGate) == 64, "CirAigGate grew");
+// same layout rules) one is 40 bytes: vtable pointer, ID, line, type, two edges.
+static_assert(sizeof(void*) != 8 || sizeof(CirAigGate) == 40, "CirAigGate grew");
 
 TEST(CirGateV, DefaultIsNull)
 {
@@ -61,7 +61,7 @@ TEST(GateType, TagsAndNames)
    CirPiGate pi(1, 2);
    CirPoGate po(9, 3);
    CirAigGate aig(4, 5);
-   CirConstGate c(0);
+   CirConstGate c;
    CirUndefGate u(8);
    EXPECT_TRUE(pi.isPi());   EXPECT_EQ(pi.type(), GateType::Pi);
    EXPECT_TRUE(po.isPo());   EXPECT_STREQ(po.typeName(), "PO");
@@ -105,7 +105,7 @@ TEST(Gate, ReplaceFaninKeepsThePhaseOfTheEdge)
    CirAigGate g(3, 4);
    g.setIn0(CirGateV(&a, true));
    g.setIn1(CirGateV(&b));
-   g.replaceFanin(&a, &b, true);           // !a  ->  !(!b) = b
+   g.replaceFanin(&a, CirGateV(&b, true));           // !a  ->  !(!b) = b
    EXPECT_EQ(g.in0(), CirGateV(&b));
    EXPECT_EQ(g.in1(), CirGateV(&b));
 }

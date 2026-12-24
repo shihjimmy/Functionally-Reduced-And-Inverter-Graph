@@ -31,20 +31,16 @@ inline std::unique_ptr<CirMgr> readAagText(const std::string& text)
    const int fd = mkstemp(name);
    if (fd < 0) return nullptr;
    { std::ofstream f(name); f << text; }
-   std::unique_ptr<CirMgr> m(new CirMgr);
-   bool ok;
-   { Quiet q; ok = m->readCircuit(name); }
+   std::unique_ptr<CirMgr> m;
+   { Quiet q; m = CirMgr::fromFile(name); }
    std::remove(name);
-   if (!ok) return nullptr;
    return m;
 }
 
 inline std::unique_ptr<CirMgr> readAagFile(const std::string& path)
 {
-   std::unique_ptr<CirMgr> m(new CirMgr);
    Quiet q;
-   if (!m->readCircuit(path)) return nullptr;
-   return m;
+   return CirMgr::fromFile(path);
 }
 
 #endif

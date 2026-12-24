@@ -40,9 +40,10 @@ if(FRAIG_UNIT_TESTS)
   FetchContent_MakeAvailable(googletest)
 
   add_executable(unit_tests
+    unit/test_core.cpp
     unit/test_gate.cpp
     unit/test_cirmgr.cpp)
-  target_link_libraries(unit_tests PRIVATE cir cmd sat util GTest::gtest_main)
+  target_link_libraries(unit_tests PRIVATE cir core cmd sat util GTest::gtest_main)
   include(GoogleTest)
   gtest_discover_tests(unit_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
                        PROPERTIES TIMEOUT 300)

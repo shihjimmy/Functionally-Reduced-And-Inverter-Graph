@@ -54,9 +54,9 @@ order, symbols.
   duplicated lines, truncation, bad symbols, ...) and compares the error
   messages with the reference. Use `MINE=build-san/fraig` to also catch crashes.
 
-Last results: 1000 random circuits (up to 40 ANDs) + 200 (up to 400 ANDs),
-no difference from the reference and every fraig result equivalent; 600
-damaged files under ASan/UBSan, all error messages identical.
+Last results: 1000 random circuits (up to 40 ANDs) + 150 (up to 400 ANDs),
+no difference from the reference and every fraig result equivalent; 750
+damaged files, all error messages identical.
 
 ## Circuits the tests need
 

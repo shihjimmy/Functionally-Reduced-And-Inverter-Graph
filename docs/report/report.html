@@ -156,12 +156,12 @@ fraig 的結果不是唯一的：合併的順序、模擬用的隨機樣本都�
 <ul>
   <li><strong>完整的 FRAIG 流程</strong>：規格的所有指令、報告格式與錯誤訊息；非 fraig 的輸出和參考程式逐字一致。</li>
   <li><strong>獨立的等價檢查器</strong>：<code>CIRVerify</code> 自己重新解析檔案、建自己的圖，用結構雜湊、模擬和 SAT sweeping
-    證明目前電路與原檔等價，不等價時給出經過重新模擬確認的反例。它不共用化簡用的任何程式碼。</li>
+    證明目前電路與原檔等價，不等價時給出經過重新計算確認的反例。它的結論不依賴化簡用的求解器。</li>
   <li><strong>瀏覽器圖形介面</strong>：電路依邏輯深度分層畫出；每個指令一個按鈕，執行後以動畫呈現被移除與被改接的閘；
     模擬後同一 FEC 群組同色；長指令在背景執行並顯示進度。</li>
-  <li><strong>效能</strong>：完整 fraig 流程比參考程式快 2 到 7 倍（第 9 章），每個結果都經 <code>CIRVerify</code> 證明等價。</li>
-  <li><strong>工程品質</strong>：C++17、明確的記憶體所有權（<code>unique_ptr</code> 擁有、裸指標借用）、沒有全域變數、
-    CMake 建置、92 個自動測試、GitHub Actions 以 g++、clang++ 與 sanitizer 版本持續整合，零編譯警告。</li>
+  <li><strong>效能</strong>：完整 fraig 流程比參考程式快 33 到 581 倍（第 9 章），每個結果都經 <code>CIRVerify</code> 證明等價。</li>
+  <li><strong>工程品質</strong>：C++17、明確的記憶體所有權（<code>unique_ptr</code> 擁有、裸指標借用）、沒有可變的全域狀態、
+    CMake 建置、102 個自動測試、GitHub Actions 以 g++、clang++ 與 sanitizer 版本持續整合，零編譯警告。</li>
 </ul>
 
 <!-- ========================================================= -->
@@ -170,7 +170,7 @@ fraig 的結果不是唯一的：合併的順序、模擬用的隨機樣本都�
 <h2>2.1 建置</h2>
 <pre><code>cmake -S . -B build -G Ninja
 cmake --build build              # 產生 build/fraig
-ctest --test-dir build -j4       # 92 個自動測試</code></pre>
+ctest --test-dir build -j4       # 102 個自動測試</code></pre>
 <p>需要 C++17 編譯器（g++ 9+ 或 clang++ 10+）與 CMake 3.16+。單元測試使用的 GoogleTest 在設定時以 git 取得，
 離線時可加 <code>-DFRAIG_UNIT_TESTS=OFF</code>。<code>-DFRAIG_SANITIZE=ON</code> 建出 AddressSanitizer + UBSan 版本，
 <code>-DFRAIG_WERROR=ON</code> 把警告當錯誤。</p>
@@ -213,15 +213,17 @@ Result: EQUIVALENT</code></pre>
 
 <h2>3.1 分層與依賴方向</h2>
 <figure><img src="../images/architecture.svg" style="width:82%"><figcaption>圖 3-1　分層架構：箭頭是呼叫方向，下層不認識上層</figcaption></figure>
-<p>程式分成五層，每一層只依賴它下面的層：</p>
+<p>每一層只依賴它下面的層：</p>
 <table class="keep">
 <tr><th style="width:16%">層</th><th style="width:22%">目錄</th><th>責任</th></tr>
 <tr><td>前端</td><td><code>src/main/</code></td><td><code>main()</code> 建立所有物件；命令列迴圈；<code>GuiServer</code> 與內嵌網頁</td></tr>
 <tr><td>cmd</td><td><code>src/cmd/</code></td><td>通用的指令框架：讀一行、找到指令、執行；歷史、補全、dofile。完全不知道電路的存在</td></tr>
-<tr><td>cir</td><td><code>src/cir/</code></td><td>電路相關的指令與所有演算法；獨立的等價檢查器</td></tr>
-<tr><td>util</td><td><code>src/util/</code></td><td>字串處理、量時間與記憶體等小工具</td></tr>
-<tr><td>sat</td><td><code>src/sat/</code></td><td>MiniSat（第三方程式碼，不修改）</td></tr>
+<tr><td>cir</td><td><code>src/cir/</code></td><td>電路的物件模型、指令、讀寫檔、報表、流程規則；獨立的等價檢查器</td></tr>
+<tr><td>core</td><td><code>src/core/</code></td><td>純演算法：模擬、候選分組、SAT 求解、掃描。只看陣列，不知道閘物件和指令</td></tr>
+<tr><td>sat、util</td><td><code>src/sat/</code>、<code>src/util/</code></td><td>MiniSat（第三方，不修改，只有等價檢查器使用）；字串與計時工具</td></tr>
 </table>
+<div class="note"><strong>外面是物件，裡面是陣列。</strong>編輯和報表需要「閘是物件、可以改接、可以問名字」；模擬和證明只是把同一個結構讀上百萬次，
+沿著指標走會讓 CPU 一直等記憶體。所以重的演算法先把網表抄成兩個連續的整數陣列，算完再把結果套回閘物件。</div>
 <p>
 這個方向讓 cmd 層可以原封不動地用在別的專案；新增一個電路指令只需要在 cir 層寫一個類別並在 <code>main()</code> 註冊。
 </p>
@@ -241,8 +243,10 @@ Result: EQUIVALENT</code></pre>
 </ol>
 
 <h2>3.3 目錄結構</h2>
-<pre><code>src/cir/     cirMgr（電路與讀寫）、cirGate（閘）、cirCmd（指令）、cirOpt（sweep / optimize 與基本操作）、
-             cirSim（模擬與 FEC）、cirFraig（strash / fraig）、cirVerify（等價檢查）、cirCheck（一致性檢查）、cirJson
+<pre><code>src/core/    flatAig、patternSim（模擬）、candidateClasses（分組）、coneSolver（SAT）、satSweeper（掃描）
+src/cir/     netlist（網表）、cirGate（閘）、cirMgr（組合與流程規則）、cirCmd（指令）、
+             aagReader、aagWriter、cirOpt（sweep / optimize / strash）、cirSim、simState、
+             cirFraig、flatView、cirVerify（等價檢查）、cirReport、cirJson、cirCheck
 src/cmd/     CmdParser、CmdExec、一般指令
 src/main/    main()、guiServer、guiPage.h（內嵌網頁）
 src/util/    工具函式、MyUsage
@@ -261,9 +265,10 @@ docs/        本報告、設計文件、效能紀錄</code></pre>
 <table>
 <tr><th style="width:24%">類別</th><th>責任</th><th style="width:28%">擁有／借用</th></tr>
 <tr><td><code>CirSession</code></td><td>「目前的電路」，可能沒有（讀檔前或讀檔失敗）</td><td>擁有 <code>unique_ptr&lt;CirMgr&gt;</code>；由 <code>main()</code> 持有</td></tr>
-<tr><td><code>CirMgr</code></td><td>一個電路：讀寫 AIGER、sweep／optimize／strash、模擬、FEC 群組、fraig、報告、流程規則、一致性檢查</td><td>擁有所有閘</td></tr>
-<tr><td><code>CirMgr::AagLexer</code></td><td>讀一個檔案時的 parser 狀態（目前行號、欄位、錯誤訊息）</td><td>讀檔函式的區域變數</td></tr>
-<tr><td><code>CirGate</code></td><td>閘的抽象基底：ID、行號、型別、模擬值、FEC 編號、SAT 變數、走訪標記</td><td>被 <code>CirMgr</code> 擁有</td></tr>
+<tr><td><code>CirMgr</code></td><td>把網表與模擬結果組起來；流程規則。自己沒有演算法</td><td>擁有 <code>Netlist</code>、<code>SimState</code></td></tr>
+<tr><td><code>Netlist</code></td><td>閘的圖。編輯時維持 fanin、fanout 與各種清單一致</td><td>擁有所有閘</td></tr>
+<tr><td><code>SimState</code></td><td>模擬得到的值與 FEC 群組</td><td>擁有自己的表格</td></tr>
+<tr><td><code>CirGate</code></td><td>閘的抽象基底，只有結構：ID、行號、型別、fanin、名字</td><td>被 <code>Netlist</code> 擁有</td></tr>
 <tr><td><code>CirPiGate</code>、<code>CirPoGate</code>、<code>CirAigGate</code>、<code>CirConstGate</code>、<code>CirUndefGate</code></td><td>五種閘；PO 有一個 fanin，AIG 有兩個，PI／PO 有名字</td><td>同上</td></tr>
 <tr><td><code>CirGateV</code></td><td>一條邊：閘指標 + 反相位元，8 bytes</td><td>借用閘</td></tr>
 <tr><td><code>CmdParser</code></td><td>指令註冊表、讀指令、dofile 堆疊、歷史</td><td>擁有所有指令物件；由 <code>main()</code> 持有</td></tr>
@@ -272,22 +277,25 @@ docs/        本報告、設計文件、效能紀錄</code></pre>
 <tr><td><code>ParserCommand</code></td><td>需要操作 parser 的指令基底，存 <code>CmdParser&amp;</code>；子類別 Help、History、Dofile</td><td>借用 parser</td></tr>
 <tr><td><code>UsageCmd</code>、<code>QuitCmd</code></td><td>量時間／記憶體；離開</td><td><code>UsageCmd</code> 擁有 <code>MyUsage</code></td></tr>
 <tr><td><code>GuiServer</code></td><td>HTTP 伺服器、背景工作執行緒、工作紀錄與進度</td><td>擁有 <code>Job</code>，借用 <code>CmdParser</code></td></tr>
-<tr><td><code>AagFile</code>、<code>Graph</code>、<code>Simulator</code>、<code>SatSweeper</code></td><td><code>CIRVerify</code> 自己的解析器、結構雜湊圖、模擬器、SAT sweeping；只在 <code>cirVerify.cpp</code> 內可見</td><td><code>verifyAag()</code> 的區域物件</td></tr>
+<tr><td><code>FlatView</code></td><td>網表抄成 <code>FlatAig</code> 的快照，以及兩邊編號的對照</td><td>擁有 <code>FlatAig</code></td></tr>
+<tr><td><code>core::FlatAig</code></td><td>以兩個陣列表示的 AIG，節點依拓撲順序編號</td><td>值</td></tr>
+<tr><td><code>core::SatSweeper</code></td><td>找出並證明所有相等的節點</td><td>擁有下面三個</td></tr>
+<tr><td><code>core::PatternSim</code>、<code>core::CandidateClasses</code>、<code>core::ConeSolver</code></td><td>位元平行模擬；分不開的節點分組；專門回答小問題的 SAT 求解器</td><td>值</td></tr>
+<tr><td><code>AagFile</code>、<code>Graph</code>、<code>ProvenNodes</code></td><td><code>CIRVerify</code> 自己的解析器、結構雜湊圖與證明；只在 <code>cirVerify.cpp</code> 內可見</td><td><code>verifyAag()</code> 的區域物件</td></tr>
 <tr><td><code>VerifyResult</code></td><td>驗證結論、各類輸出的計數、反例</td><td>值</td></tr>
-<tr><td><code>SatSolver</code></td><td>MiniSat 的包裝</td><td>fraig 與 verify 各自建立區域物件</td></tr>
+<tr><td><code>SatSolver</code></td><td>MiniSat 的包裝</td><td>只由等價檢查器建立</td></tr>
 </table>
 
 <h2>4.3 所有權與借用</h2>
 <p>整個專案（MiniSat 除外）遵守一條規則：<strong><code>std::unique_ptr</code> 代表擁有，裸指標或參考代表借用。</strong>
-程式中沒有手寫的 <code>new</code> 和 <code>delete</code>，也沒有全域變數。</p>
+除 MiniSat 外沒有手寫的 <code>delete</code>，也沒有可變的全域狀態。</p>
 <ul>
   <li><code>main()</code> 以區域變數持有 <code>CirSession</code> 與 <code>CmdParser</code>，它們的壽命就是程式的壽命；
     指令物件在建構時拿到它們的參考。原本課程程式碼用的全域 <code>cirMgr</code> 因此不存在，每個函式需要什麼都從參數或成員取得。</li>
-  <li><code>CirMgr::_gates</code>（<code>vector&lt;unique_ptr&lt;CirGate&gt;&gt;</code>）以 ID 為索引擁有每個閘；
-    <code>_piList</code>、<code>_dfsList</code>、fanin、fanout 清單裡的 <code>CirGate*</code> 全部是借用。</li>
-  <li>被合併或移除的閘，所有權用 <code>std::move</code> 從 <code>_gates</code> 轉到 <code>_retired</code>，
-    在指令結束重建清單時才一起釋放（6.2 節說明原因）。</li>
-  <li>因為成員都是會自己釋放資源的型別，<code>CirMgr</code> 等類別不需要寫解構子、複製建構子（Rule of Zero）；
+  <li><code>Netlist::_gates</code>（<code>vector&lt;unique_ptr&lt;CirGate&gt;&gt;</code>）以 ID 為索引擁有每個閘；PI／PO 清單、DFS 清單、fanin、fanout 裡的 <code>CirGate*</code> 全部是借用。</li>
+  <li>被合併或移除的閘，所有權用 <code>std::move</code> 從 <code>_gates</code> 轉到 <code>_removed</code>，到 <code>commit()</code> 才一起釋放（6.2 節說明原因）。</li>
+  <li><code>main()</code> 先宣告 session、再宣告 parser；C++ 以相反順序解構，所以指令一定比它借用的 session 早消失。</li>
+  <li>因為成員都是會自己釋放資源的型別，這些類別不需要寫解構子、複製建構子（Rule of Zero）；
     <code>unique_ptr</code> 不能複製，所以電路也不會被意外複製。</li>
 </ul>
 
@@ -300,8 +308,8 @@ docs/        本報告、設計文件、效能紀錄</code></pre>
     反相是值運算 <code>~e</code>、<code>e ^ inv</code>；<code>explicit operator bool</code> 判斷是不是空邊。</li>
   <li><strong>流程</strong>用 <code>enum class CirStep</code> 表示，<code>whyNot()</code> 回傳 <code>std::optional&lt;std::string_view&gt;</code>：
     沒有值代表可以做，有值就是錯誤訊息。</li>
-  <li><strong>記憶體大小</strong>以 <code>static_assert</code> 固定：<code>CirGateV</code> 8 bytes、<code>CirAigGate</code> 64 bytes。
-    大電路有數十萬個閘，每個閘多 8 bytes 就是數 MB，所以成員的排列順序是刻意的。</li>
+  <li><strong>記憶體大小</strong>以 <code>static_assert</code> 固定：<code>CirGateV</code> 8 bytes、<code>CirAigGate</code> 40 bytes。
+    閘只存結構；模擬值、群組編號、走訪標記放在各演算法自己的表格，閘因此小，也不必認識任何演算法。</li>
 </ul>
 
 <!-- ========================================================= -->
@@ -310,13 +318,10 @@ docs/        本報告、設計文件、效能紀錄</code></pre>
 <h2>5.1 閘</h2>
 <table class="keep">
 <tr><th style="width:24%">成員</th><th>意義</th></tr>
-<tr><td><code>_id</code>、<code>_lineNo</code></td><td>變數編號與檔案中的行號</td></tr>
-<tr><td><code>_pValue</code></td><td>64 位元模擬值：第 k 位是第 k 個樣本下的輸出</td></tr>
-<tr><td><code>_fecId</code></td><td>所屬 FEC 群組的編號 ×2 + 相位；不在群組裡時為特殊值</td></tr>
+<tr><td><code>_gid</code>、<code>_lineNo</code></td><td>變數編號與檔案中的行號</td></tr>
 <tr><td><code>_type</code></td><td><code>GateType</code>：PI、PO、AIG、CONST、UNDEF</td></tr>
-<tr><td><code>_satVar</code></td><td>在 fraig 的 SAT 模型中的變數；尚未建立時為 <code>kNoSatVar</code></td></tr>
-<tr><td><code>_ref</code></td><td>走訪標記；和全域計數器比較，換一次走訪只要把計數器加一，不用逐一清除</td></tr>
 <tr><td><code>_in0</code>、<code>_in1</code></td><td>（AIG）兩條 fanin 邊；PO 只有 <code>_in0</code></td></tr>
+<tr><td><code>_name</code></td><td>（PI、PO）符號表裡的名字</td></tr>
 </table>
 
 <h2>5.2 邊：<code>CirGateV</code></h2>
@@ -332,59 +337,53 @@ public:
 <p>閘物件至少 2 bytes 對齊（以 <code>static_assert(alignof(CirGate) &gt;= 2)</code> 保證），所以指標的最低位元一定是 0，
 可以拿來存反相旗標。一條邊因此只佔一個指標的空間，而且「取閘」和「取相位」都是一個位元運算。</p>
 
-<h2>5.3 電路：<code>CirMgr</code></h2>
+<h2>5.3 網表：<code>Netlist</code></h2>
 <table class="keep">
-<tr><th style="width:22%">成員</th><th>意義</th><th style="width:24%">何時更新</th></tr>
-<tr><td><code>_gates[id]</code></td><td>擁有每個閘；ID 直接索引，O(1) 查詢；<code>[0]</code> 是常數 0；被移除的位置為空</td><td>讀檔、移除閘</td></tr>
-<tr><td><code>_piList</code>、<code>_poList</code></td><td>輸入、輸出，依檔案順序</td><td>讀檔</td></tr>
-<tr><td><code>_fanoutInfo[id]</code></td><td>每個閘的 fanout 清單。一條邊一筆：同一個閘的兩個 fanin 都接到 X，X 的清單裡就有它兩次，搬移 fanout 時不需要特例</td><td>讀檔、合併閘</td></tr>
-<tr><td><code>_dfsList</code></td><td>從 PO 出發的 DFS 後序：每個閘的 fanin 都排在它前面</td><td>每個改電路的指令結束時</td></tr>
-<tr><td><code>_undefList</code>、<code>_floatList</code>、<code>_unusedList</code></td><td>由網表推導出的報告清單</td><td>同上</td></tr>
-<tr><td><code>_fecGrps</code></td><td>FEC 群組（5.4 節）</td><td>模擬、fraig</td></tr>
-<tr><td><code>_retired</code></td><td>擁有已從網表移除、但還沒釋放的閘</td><td>合併／移除時加入，指令結束時清空</td></tr>
-<tr><td><code>_lastStep</code></td><td>上一個改電路的步驟，用於流程規則</td><td>每個指令</td></tr>
+<tr><th style="width:26%">成員</th><th>意義</th></tr>
+<tr><td><code>_gates[id]</code></td><td>擁有每個閘；ID 直接索引，O(1) 查詢；<code>[0]</code> 是常數 0；被移除的位置為空</td></tr>
+<tr><td><code>_pis</code>、<code>_pos</code></td><td>輸入、輸出，依檔案順序</td></tr>
+<tr><td><code>_fanouts[id]</code></td><td>每個閘的 fanout。一條邊一筆：同一個閘的兩個 fanin 都接到 X，X 的清單裡就有它兩次</td></tr>
+<tr><td><code>_dfsList</code></td><td>從 PO 出發的 DFS 後序：每個閘的 fanin 都排在它前面</td></tr>
+<tr><td><code>_undefs</code>、<code>_floating</code>、<code>_unused</code></td><td>由網表推導出的報告清單</td></tr>
+<tr><td><code>_removed</code></td><td>已從網表移除、還沒釋放的閘</td></tr>
 </table>
-<p><strong>DFS 後序是幾乎所有演算法的基礎。</strong>依這個順序處理，走到某個閘時它的 fanin 都已經處理完、不會再改變，
-所以 optimize、strash、模擬都只需要走一遍。</p>
+<p><strong>DFS 後序是幾乎所有演算法的基礎。</strong>依這個順序處理，走到某個閘時它的 fanin 都已經是最終的樣子，所以 optimize、strash、模擬、fraig 都只需要走一遍。
+走訪用自己的堆疊而不是遞迴，數十萬層深的電路也不會讓呼叫堆疊溢位。</p>
 
-<h2>5.4 FEC 群組</h2>
-<p>每個群組是一個 <code>vector&lt;unsigned&gt;</code>，存 <code>閘 ID × 2 + 相位</code>，依 ID 排序；相位是相對於組內第一個成員，
-所以第一個成員一定是正相。例如群組 <code>{6, 13, 20}</code> 代表「閘 3、閘 6 的反相、閘 10」到目前為止的模擬值都相同。
-每個閘的 <code>_fecId</code> 記錄所在群組的索引與相位，所以 <code>CIRGate</code> 能在 O(1) 找到自己的夥伴。
+<h2>5.4 陣列：<code>FlatAig</code></h2>
+<p>節點 0 是常數 0，其餘是輸入或 AND；AND 的 fanin 編號一定比它小，所以「依編號由小到大」就是拓撲順序。
+literal 是「節點 × 2 + 反相」。整個結構只有 <code>in0</code>、<code>in1</code> 兩個整數陣列，模擬時記憶體由前往後讀。</p>
+
+<h2>5.5 FEC 群組</h2>
+<p>群組列出 literal（閘 ID × 2 + 相位），依 ID 排序，相位相對於第一個成員。例如 <code>{6, 13, 20}</code> 代表「閘 3、閘 6 的反相、閘 10」到目前為止的值都相同。
 常數 0 也參加分組，和它同組的閘就是「可能是常數」的閘。</p>
 
 <!-- ========================================================= -->
 <h1 id="s6">6. 演算法</h1>
 <p>以下 n 是閘數，e 是邊數（約 2n）。</p>
 
-<h2>6.1 讀檔：<code>AagLexer</code> 與兩階段連接</h2>
-<p>讀檔分兩階段。<strong>第一階段</strong>由 <code>AagLexer</code> 逐行讀取，檢查格式（缺少空白、數字超出範圍、
-literal 重複定義、輸入不能是常數等），建立閘物件，但 fanin 只以 literal 暫存在 <code>PendingFanins</code>，
+<h2>6.1 讀檔：兩階段連接</h2>
+<p>讀檔分兩階段。<strong>第一階段</strong>逐行檢查格式（缺少空白、數字超出範圍、literal 重複定義等），建立閘物件，但只記下 fanin 的 literal，
 因為一個閘的 fanin 可能定義在檔案的後面。任何錯誤都印出規格指定的訊息與行號、欄號，並放棄這個檔案。
-<strong>第二階段</strong> <code>connectFanins()</code> 在所有閘都建好之後，依 ID 順序把 literal 轉成 <code>CirGateV</code>，
-同時建立 fanout 清單；引用到不存在的變數時建立 UNDEF 閘。最後建立 DFS 與報告清單。總共 O(檔案大小)。</p>
+<strong>第二階段</strong>在所有閘都建好之後，依 ID 順序把 literal 轉成邊；引用到不存在的變數時建立 UNDEF 閘。總共 O(檔案大小)。</p>
 <p>讀檔成功時同時保存原檔文字，供 <code>CIRVerify</code> 之後比較。</p>
 
 <h2>6.2 改電路的三個基本操作</h2>
 <p>sweep、optimize、strash、fraig 都會改電路，它們共用三個操作，所有簿記只寫一次：</p>
 <table class="keep">
 <tr><th style="width:26%">操作</th><th>內容</th></tr>
-<tr><td><code>mergeGate(old, driver)</code></td><td>把 old 的每個 fanout 改接到 driver（帶上相位），然後 retire old</td></tr>
-<tr><td><code>retireGate(g)</code></td><td>把 g 從它 fanin 的 fanout 清單拿掉，更新計數，所有權從 <code>_gates[id]</code> 移到 <code>_retired</code>；記憶體暫不釋放</td></tr>
-<tr><td><code>rebuildDerivedLists()</code></td><td>刪掉沒人引用的 UNDEF，重建 DFS、浮接、未使用清單，最後清空 <code>_retired</code> 釋放記憶體</td></tr>
+<tr><td><code>merge(old, 取代它的邊)</code></td><td>把 old 的每個 fanout 改接過去（帶上相位），然後移除 old</td></tr>
+<tr><td><code>remove(g)</code></td><td>所有權從 <code>_gates[id]</code> 移到 <code>_removed</code>；記憶體暫不釋放</td></tr>
+<tr><td><code>commit()</code></td><td>清理 fanout 清單、刪掉沒人引用的 UNDEF、釋放記憶體，重建 DFS、浮接、未使用清單</td></tr>
 </table>
-<div class="note">
-<strong>為什麼先 retire、最後才釋放？</strong>指令通常一邊走 DFS 清單的副本一邊合併閘。如果合併時立刻釋放，
-副本裡還留著那個指標，下一步就可能讀到已釋放的記憶體。延後釋放讓「走訪中的指標一定有效」成為整個指令期間都成立的保證，
-不需要在每個地方檢查。fraig 在走訪途中還要做模擬，這個保證更加重要。
-</div>
-<p><strong>為什麼推導清單整個重算？</strong>重算是 O(n)，而指令本身就是 O(n)，不改變複雜度；逐步維護容易漏掉情況
-（例如某閘失去最後一個 fanout 而變成「未使用」）。這裡選擇簡單、不會錯的做法。</p>
+<div class="note"><strong>為什麼先移除、最後才釋放？</strong>指令一邊走 DFS 清單的副本一邊合併閘。如果合併時立刻釋放，副本裡還留著那個指標，下一步就可能讀到已釋放的記憶體。
+延後到 <code>commit()</code>，「走訪中的指標一定有效」就成為整個指令期間都成立的保證。</div>
+<p><strong>為什麼 fanout 清單也最後才清？</strong>如果每移除一個閘就去清單裡找它，一個接了六萬個閘的訊號會讓總時間變成平方；最後一次掃過則是線性。</p>
 
 <h2>6.3 Sweep：移除走不到 PO 的閘 — O(n)</h2>
 <ol>
   <li>標記 DFS 清單裡的閘以及它們的 fanin（UNDEF 不在 DFS 清單裡，要從 fanin 標到）。</li>
-  <li>依 ID 由小到大，沒被標記的 AIG 與 UNDEF 一律 retire 並印出；PI、PO、常數永遠保留。</li>
+  <li>依 ID 由小到大，沒被標記的 AIG 與 UNDEF 一律移除並印出；PI、PO、常數永遠保留。</li>
   <li>重建推導清單。</li>
 </ol>
 
@@ -397,18 +396,18 @@ literal 重複定義、輸入不能是常數等），建立閘物件，但 fanin
 <tr><td>a 與 b 是同一個訊號</td><td>g = a</td></tr>
 <tr><td>a 與 b 互為反相</td><td>g = 0</td></tr>
 </table>
-<p>成立就 <code>mergeGate(g, 結果)</code>。<strong>一遍就夠</strong>：DFS 順序保證走到 g 時 fanin 已經是最終的樣子；
+<p>成立就 <code>merge(g, 結果)</code>。<strong>一遍就夠</strong>：DFS 順序保證走到 g 時 fanin 已經是最終的樣子；
 若 g 被化簡成常數，它的 fanout 在之後才被走到，會看到這個常數並繼續傳播。</p>
 
 <h2>6.5 Strash：結構雜湊 — 平均 O(n)</h2>
 <p>依 DFS 順序，以「兩條 fanin 邊（指標 + 相位）排序後的組合」為鍵查 <code>std::unordered_map</code>：查不到就放進去；
-查得到代表已有一個結構完全相同的閘，<code>mergeGate(g, 那個閘)</code>。排序讓 <code>AND(a,b)</code> 和 <code>AND(b,a)</code> 得到同一個鍵。
+查得到代表已有一個結構完全相同的閘，<code>merge(g, 那個閘)</code>。排序讓 <code>AND(a,b)</code> 和 <code>AND(b,a)</code> 得到同一個鍵。
 同樣因為 DFS 順序，「前面合併之後才變得相同」的閘在同一遍裡就會被找到。</p>
 
-<h2>6.6 模擬與 FEC 群組 — 每 64 個樣本 O(n)</h2>
+<h2>6.6 模擬與 FEC 群組 — 每 512 個樣本 O(n)</h2>
 <h3>64 位元平行模擬</h3>
-<p>每個閘的值是一個 64 位元字，第 k 位是第 k 個樣本下的值。依 DFS 順序算一遍：AND 是位元 <code>&amp;</code>，反相是 <code>~</code>。
-一次走訪就模擬了 64 個樣本，這是模擬比 SAT 便宜得多的原因。UNDEF 依規格當作 0。</p>
+<p>一個 64 位元字的第 k 位是第 k 個樣本下的值：AND 是位元 <code>&amp;</code>，反相是 <code>~</code>，一次運算就算了 64 個樣本。
+每個節點有 8 個連續的字，走一遍算 512 個樣本。只有「還會影響分組」的節點需要計算，這個集合隨著群組變細而縮小。UNDEF 依規格當作 0。</p>
 <h3>切分群組</h3>
 <ul>
   <li><strong>第一批樣本</strong>：所有 DFS 中的 AND 閘加上常數 0 一起分組。值 v 和 ~v 視為同一組（反相等價），
@@ -416,74 +415,52 @@ literal 重複定義、輸入不能是常數等），建立閘物件，但 fanin
   <li><strong>之後的每批</strong>：每個群組獨立切分。組內成員在之前所有樣本上已經<em>依各自的相位</em>相等，
     所以新的值也必須依<em>同一個相位</em>相等，鍵是「依相位修正後的值」。若依「v 或 ~v」重新分組，
     會讓「之前相等、這批剛好全部相反」的一對錯誤地留在同組，相位悄悄翻轉；fraig 的反例很容易觸發這個情況。</li>
-  <li><strong>快速路徑</strong>：先檢查組內所有成員修正後的值是否都相同（最常見的情況），相同就原封不動保留；
-    16 個成員以下用線性搜尋代替雜湊表。群組被切成單一成員就丟掉。</li>
+  <li><strong>只碰會切開的組</strong>：先一次檢查 8 個字，全部相同的組（絕大多數）整批跳過；其餘才逐字切分。只剩一個成員的組就丟掉。</li>
 </ul>
 <h3>隨機模擬何時停</h3>
 <p>每做 64 個樣本，檢查群組數與成員總數有沒有改變；連續 k 批沒變就停，<code>k = clamp(AIG 數 / 100, 4, 32)</code>。
 電路越大越有耐心，因為大電路的群組需要更多樣本才會被切開。</p>
 <h3>檔案模擬</h3>
-<p>每讀滿 64 個樣本模擬一次，最後不滿 64 個的部分補 0。格式錯誤（長度不符、非 0/1 字元）就停止並印出規格的錯誤訊息，
+<p>每 64 個樣本裝成一個字，每 8 個字模擬一次；最後不滿 64 個的部分補 0。格式錯誤（長度不符、非 0/1 字元）就停止並印出規格的錯誤訊息，
 之前已模擬的結果保留。<code>-Output</code> 把每個樣本的輸出寫成 log。</p>
 
-<h2>6.7 Fraig：用 SAT 證明並合併</h2>
-<figure><img src="../images/fraig_flow.svg" style="width:78%"><figcaption>圖 6-1　fraig 對每個 FEC 成員的處理</figcaption></figure>
-<h3>SAT 模型：延遲建立</h3>
-<p>一開始只建立常數 0 的變數並固定為假。證明需要某個閘時，<code>satVarOf()</code> 才遞迴地把它的 fanin 錐加進求解器：
-PI 一個變數；UNDEF 一個<em>自由</em>變數；AND 閘一個變數 c 加上三個子句
-<code>(¬c ∨ a)</code>、<code>(¬c ∨ b)</code>、<code>(c ∨ ¬a ∨ ¬b)</code>，即 c ↔ a ∧ b。
-只有實際被比較的閘才進入模型，MiniSat 每次回答時需要指定值的變數因此少很多。</p>
-<div class="note">
-<strong>UNDEF 用自由變數而不是 0。</strong>合併必須在「那個沒定義的訊號不論是什麼值」時都成立才安全，
-所以證明時把它當成未知數。模擬仍依規格把它當 0，因此反例會額外記下 UNDEF 在 SAT 模型裡的值，模擬反例時套用，
-確保反例真的能把兩個閘分開。
-</div>
-<h3>一輪的流程</h3>
-<ol>
-  <li><strong>挑代表</strong>：依 DFS 順序走，每組第一個走到的成員是代表（組裡有常數 0 就是常數 0）。之後的成員只和代表比。</li>
-  <li><strong>結構檢查</strong>：如果成員和代表的兩條 fanin 邊完全相同（順序可以對調），必然等價，直接合併，不問 SAT。
-    前面的合併經常讓這種情況出現。</li>
-  <li><strong>SAT</strong>：在假設 <code>g ⊕ (r ^ 相位) = 1</code> 下求解。
-    <ul>
-      <li><strong>UNSAT</strong>：兩者對所有輸入都相等，<code>mergeGate(g, r)</code>。同時把 <code>g ≡ r</code> 以子句永久加入求解器
-        （對常數 0 就是把 g 固定為假）。這個關係本來就被電路蘊含，不會改變任何答案，但後面的證明不必再從頭推導一次。</li>
-      <li><strong>SAT</strong>：模型就是一組能分辨兩者的輸入。錐內的 PI 取模型的值，錐外的 PI 取隨機值（讓這個反例也有機會分開別的群組），
-        存成反例。每存滿 64 個就模擬一次、切分群組，再重新挑代表；後面的閘就不必為已被分開的對象呼叫 SAT。</li>
-    </ul></li>
-  <li><strong>收尾</strong>：模擬剩下不滿 64 個的反例；重建 DFS，把已合併的閘和走不到 PO 的閘移出群組。群組非空就再做一輪。</li>
-</ol>
-<p>全部群組清空後再做一次結構雜湊，因為合併可能讓原本不同的閘變成結構相同。</p>
+<h2>6.7 Fraig：用證明合併</h2>
+<p>fraig 把網表抄成 <code>FlatAig</code>，交給 <code>SatSweeper</code>；它回傳「每個節點可以由誰取代」，再用 <code>merge()</code> 套回網表。</p>
+<figure><img src="../images/fraig_flow.svg" style="width:82%"><figcaption>圖 6-1　SatSweeper 對每個節點的處理</figcaption></figure>
+<h3>第一關：結構</h3>
+<p>先把 n 的兩個 fanin 換成<strong>已證明的代表</strong>。換完之後，n 可能變成常數、變成其中一個 fanin，或和一個既有的 AND 完全相同，這時直接合併，不需要任何證明。
+sim07 的 7306 次合併中有 4498 次在這一關解決。之後所有的錐都建立在代表上，已證明相等的部分只出現一次，所以題目越來越小。</p>
+<h3>第二關：窮舉</h3>
+<p>n 只需要和同組裡更早的那個代表 r 比較；因為 n 之前的節點都已處理完，這樣的 r 最多一個。
+如果兩者的錐合起來只有 k ≤ 12 個輸入，就把 2<sup>k</sup> 種組合全部算一遍，每 64 種一個字，最多 64 個字。相同就是相等，不同就直接得到反例。
+整個電路的輸入不超過 12 個時，一開始的模擬就已經試過所有組合，連這一步都省了。</p>
+<h3>第三關：SAT（<code>ConeSolver</code>）</h3>
+<p>問兩個問題：「n = 1 且 r = 0 可能嗎？」「n = 0 且 r = 1 可能嗎？」兩者都不可能就是相等。每個「不可能」都是一條子句，留給後面的證明使用。
+AND 閘 c = a ∧ b 寫成三條子句 <code>(¬c ∨ a)</code>、<code>(¬c ∨ b)</code>、<code>(c ∨ ¬a ∨ ¬b)</code>。</p>
+<p><code>ConeSolver</code> 是一個 CDCL 求解器（子句學習、雙觀察 literal、活躍度排序、重新開始）。它和一般求解器的差別是<strong>範圍</strong>：
+一般求解器要替它認識的每個變數都找到值，才會回答「可滿足」；這裡的問題只和兩個錐有關，所以只決定錐內的變數。
+這是正確的，因為錐外的每個閘都由它的輸入決定，錐內有了不衝突的值，其餘部分一定算得出來。變數超過 2000 個時清空重來，讓求解器保持小。</p>
+<h3>反例</h3>
+<p>不相等時得到一組能分辨兩者的輸入。它和 63 個「只差一個輸入」的變化裝成一個字，立刻模擬並切分群組。隨機樣本很難碰到的情況，在反例附近往往很容易碰到：
+sim13 只用了約 590 個反例就分開了所有不相等的節點。</p>
 <h3>正確性</h3>
 <ul>
-  <li><strong>不會產生迴圈</strong>：代表在 DFS 後序中比 g 早，所以代表不可能在 g 的 fanout 錐裡；把 g 的 fanout 改接到代表不會形成迴路。</li>
-  <li><strong>一定會結束</strong>：每一輪每個群組至少有一個非代表成員被處理，結果不是合併（群組變小）就是被反例分開（群組變細）。
-    群組的總成員數嚴格遞減，不會無限進行。</li>
-  <li><strong>合併都正確</strong>：只有在 SAT 證明（或 fanin 完全相同）時才合併，而加入求解器的等價子句都是已被證明、被電路蘊含的事實。</li>
+  <li><strong>合併都正確</strong>：只來自結構相同、窮舉、或 SAT 的「不可能」。</li>
+  <li><strong>不會產生迴圈</strong>：代表的編號一定比 n 小，不可能在 n 的 fanout 錐裡。</li>
+  <li><strong>一定會結束</strong>：每個反例都會把 n 和 r 分到不同組，n 的候選只會變少。一個問題超過 20 萬次衝突就放棄這一對：少合併一點，但仍然正確。</li>
+  <li><strong>UNDEF</strong> 可以是任何值，所以在證明中是自由輸入，而且不會拿來當代表。</li>
 </ul>
-<h3>成本</h3>
-<p>每輪的非 SAT 工作是 O(n)；SAT 呼叫在最壞情況是指數時間。實際速度由 SAT 呼叫的次數和每次的大小決定，
-所以本實作的優化都集中在「少問」（結構檢查、反例批次切分）和「問小題目」（延遲建立、加入已證明的等價）。</p>
 
 <h2>6.8 CIRVerify：獨立的等價檢查</h2>
-<p><strong>問題</strong>：fraig 的結果不唯一，不能和參考程式逐字比對；而 fraig 若有 bug，電路會「看起來正常但算錯」。
-因此需要直接回答：目前的電路和讀進來的原檔，是否對所有輸入都有相同的輸出？</p>
-<p><strong>刻意獨立</strong>：檢查器解析 AIGER 文字（原檔快照，以及把目前電路寫成的文字），建在自己的小型圖結構上，
-完全不使用 <code>CirGate</code> 或 <code>CirMgr</code>。這樣網表程式碼的 bug 不可能同時弄壞檢查器。
-兩個電路的 PI 依位置配對；UNDEF 是自由變數，依變數編號在兩個電路間共用。</p>
-<p><strong>做法</strong>：兩個電路建進同一張結構雜湊圖 <code>Graph</code>，相同的 AND 節點只建一次，然後依序：</p>
+<p><strong>問題</strong>：fraig 的結果不唯一，不能和參考程式逐字比對；而 fraig 若有 bug，電路會「看起來正常但算錯」。因此需要直接回答：目前的電路和原檔，是否對所有輸入都有相同的輸出？</p>
+<p><strong>獨立</strong>：檢查器自己解析兩份 AIGER 文字，建在自己的圖上，證明用 MiniSat，而不是 fraig 用的 <code>ConeSolver</code>。
+兩邊的求解器不同，其中一個有錯時另一個會發現。它只向 core 層借用「猜哪兩個節點可能相等」的部分：猜錯只會多問一次 SAT，不可能把不同的節點說成相等。</p>
 <ol>
-  <li><strong>結構</strong>：兩個輸出落在同一個節點（同相位）就等價，不用 SAT。</li>
-  <li><strong>隨機模擬</strong>：16 × 64 個樣本；某對輸出的值不同就立刻得到反例。</li>
-  <li><strong>SAT sweeping</strong>（<code>SatSweeper</code>）：依拓撲順序處理每個 AND 節點。先把它的 fanin 換成「已證明的代表」，
-    再查一次結構雜湊，命中就合併（大多數節點在這裡解決）；否則找模擬簽章相同（可差一個反相）的較早節點，用 SAT 證明。
-    證明成功就把等式加入求解器，之後的 SAT 問題只需處理「已證明點」之間的一小塊區域；失敗得到的反例每 64 個模擬一次，切細候選群組。
-    CNF 同樣是延遲建立。</li>
-  <li><strong>收尾</strong>：剩下的輸出對，代表相同就等價，否則再做一次 SAT。不等價時回報每個 PI 的值，
-    並且<em>重新模擬確認</em>兩邊輸出真的不同才回報。</li>
+  <li><strong>結構</strong>：兩個電路建進同一張結構雜湊圖；兩個輸出落在同一個節點就等價。</li>
+  <li><strong>隨機模擬</strong>：1024 個樣本；某對輸出的值不同就得到反例。</li>
+  <li><strong>SAT</strong>：先由輸入往輸出逐一證明內部節點相等（和 6.7 相同的想法），最後證明輸出。不等價時回報每個輸入的值，並<em>重新計算確認</em>兩邊真的不同。</li>
 </ol>
-<p>SAT sweeping 的效果：只有一個輸出的 sim12，把整個輸出錐一次交給 SAT 要 35 秒，sweeping 後不到 1 秒。
-檢查器本身也被測試：<code>tests/verifier_selftest.sh</code> 故意把電路改壞（翻轉一個反相、把 fanin 換成 PI 或常數），
-結論與反例必須和參考程式一致。</p>
+<p>檢查器本身也被測試：<code>tests/verifier_selftest.sh</code> 故意把電路改壞，結論與反例必須和參考程式一致。</p>
 
 <h2>6.9 流程規則</h2>
 <p><code>CirMgr</code> 記錄上一個改電路的步驟 <code>_lastStep</code>，<code>whyNot(next)</code> 回答「下一步能不能做」：</p>
@@ -498,7 +475,7 @@ PI 一個變數；UNDEF 一個<em>自由</em>變數；AND 閘一個變數 c 加�
    return std::nullopt;     // 可以做
 }</code></pre>
 <p>規則集中在一個地方，指令只負責印出回傳的訊息；GUI 也用同一份規則決定按鈕的啟用狀態。
-fraig 內部的結構雜湊呼叫的是不更新 <code>_lastStep</code> 的私有版本，所以 fraig 之後仍可以 strash。</p>
+fraig 內部也會依結構合併，但不算一次 strash，所以 fraig 之後仍可以 strash。</p>
 
 <!-- ========================================================= -->
 <h1 id="s7">7. 圖形介面</h1>
@@ -537,41 +514,43 @@ fraig 內部的結構雜湊呼叫的是不更新 <code>_lastStep</code> 的私�
 <tr><th style="width:24%">方法</th><th>內容</th><th style="width:16%">需要參考程式</th></tr>
 <tr><td>黃金輸出（59 個）</td><td><code>tests/cases.txt</code> 列出電路與指令，輸出和預先驗證過的結果逐字比對；fraig 的案例以 <code>CIRVerify</code> 結尾，測試本身就證明了等價</td><td>否</td></tr>
 <tr><td>隨機電路（200 個）</td><td>隨機產生含 UNDEF、未使用閘、常數輸入、重複 fanin 等邊界情況的電路，跑完整流程後必須通過 <code>CIRVerify</code></td><td>否</td></tr>
-<tr><td>單元測試（32 個，GoogleTest）</td><td>每個改電路的指令之後呼叫 <code>CirMgr::checkInvariants()</code>（fanin 與 fanout 互相一致、DFS 順序、計數）；邊與閘型別的行為；流程規則</td><td>否</td></tr>
+<tr><td>單元測試（42 個，GoogleTest）</td><td><code>ConeSolver</code> 和暴力法、MiniSat 比對；<code>SatSweeper</code> 必須<em>恰好</em>找出所有相等的節點；每個改電路的指令之後 <code>checkInvariants()</code> 檢查網表一致；邊與閘型別；流程規則</td><td>否</td></tr>
 <tr><td>差分測試</td><td><code>tests/fuzz_diff.sh</code>：數千個隨機電路的 7 種指令流程與參考程式逐字比對</td><td>是</td></tr>
 <tr><td>Parser 模糊測試</td><td><code>tests/fuzz_parser.sh</code>：把正確檔案隨機弄壞，錯誤訊息必須和參考程式一致，且不能崩潰</td><td>是</td></tr>
 <tr><td>驗證器自我測試</td><td><code>tests/verifier_selftest.sh</code>：故意改壞電路，<code>CIRVerify</code> 的結論與反例必須和參考程式一致</td><td>是</td></tr>
 <tr><td>Sanitizer、valgrind</td><td>AddressSanitizer + UBSan 版本跑全部測試；valgrind 無錯誤、結束時沒有未釋放的記憶體</td><td>否</td></tr>
 </table>
-<p>前四項（共 92 個）在 <code>ctest</code> 裡執行，不需要參考程式。GitHub Actions 在每次 push 與 pull request 時，
+<p>前三項（共 102 個）在 <code>ctest</code> 裡執行，不需要參考程式。GitHub Actions 在每次 push 與 pull request 時，
 以 g++ 和 clang++（警告視為錯誤）以及 sanitizer 版本各跑一次。需要參考程式的工具只在開發時用來除錯，
 成品的正確性不依賴參考程式。</p>
 
 <!-- ========================================================= -->
 <h1 id="s9">9. 效能</h1>
-<p>和課程提供的參考程式在同一台機器、同一次量測中比較（雲端 Linux、2 CPU、g++ 13、<code>-O3</code>；<code>scripts/bench.py</code>）：</p>
+<p>和課程提供的參考程式在同一台機器比較（雲端 Linux、2 CPU、g++ 13、<code>-O3</code>）。時間包含啟動與讀檔：</p>
 <table class="keep">
-<tr><th>電路</th><th>流程</th><th class="n">參考程式</th><th class="n">fraig</th><th>最後 AIG 數（參考／fraig）</th></tr>
-<tr><td>sim07</td><td>隨機模擬 → fraig → sweep → optimize</td><td class="n">6.41 s</td><td class="n">1.49 s</td><td>1175 / 1175</td></tr>
-<tr><td>sim12</td><td>同上</td><td class="n">2.12 s</td><td class="n">0.29 s</td><td>0 / 0</td></tr>
-<tr><td>sim06</td><td>同上</td><td class="n">0.30 s</td><td class="n">0.13 s</td><td>531 / 531</td></tr>
-<tr><td>C7552</td><td>同上</td><td class="n">0.39 s</td><td class="n">0.09 s</td><td>497 / 497</td></tr>
-<tr><td>C5315</td><td>同上</td><td class="n">0.16 s</td><td class="n">0.05 s</td><td>1001 / 1001</td></tr>
-<tr><td>sim13（約 8.5 萬閘）</td><td>同上</td><td class="n">69.8 s</td><td class="n">21.8 s</td><td>77313 / 77261</td></tr>
-<tr><td>sim13</td><td>隨機模擬</td><td class="n">10.7 s</td><td class="n">1.9 s</td><td>—</td></tr>
-<tr><td>sim13</td><td>讀 76 MB 樣本檔模擬</td><td class="n">1.17 s</td><td class="n">1.15 s</td><td>—</td></tr>
+<tr><th>電路</th><th>流程</th><th>參考程式</th><th>fraig</th><th>倍數</th><th>最後 AIG 數（參考／fraig）</th></tr>
+<tr><td>sim07</td><td>隨機模擬 → fraig → sweep → optimize</td><td class="n">6.39 s</td><td class="n">0.011 s</td><td class="n">581</td><td>1175 / 1171</td></tr>
+<tr><td>sim13（約 8.2 萬個 AIG）</td><td>同上</td><td class="n">51.9 s</td><td class="n">0.38 s</td><td class="n">137</td><td>77313 / 77213</td></tr>
+<tr><td>sim12</td><td>同上</td><td class="n">2.11 s</td><td class="n">0.029 s</td><td class="n">72</td><td>0 / 0</td></tr>
+<tr><td>C7552</td><td>同上</td><td class="n">0.42 s</td><td class="n">0.0071 s</td><td class="n">59</td><td>497 / 497</td></tr>
+<tr><td>sim06</td><td>同上</td><td class="n">0.28 s</td><td class="n">0.0049 s</td><td class="n">57</td><td>531 / 528</td></tr>
+<tr><td>C5315</td><td>同上</td><td class="n">0.18 s</td><td class="n">0.0055 s</td><td class="n">33</td><td>1001 / 1001</td></tr>
+<tr><td>sim13</td><td>隨機模擬</td><td class="n">9.55 s</td><td class="n">0.19 s</td><td class="n">50</td><td>—</td></tr>
+<tr><td>sim13</td><td>讀 76 MB 樣本檔模擬</td><td class="n">1.15 s</td><td class="n">0.17 s</td><td class="n">7</td><td>—</td></tr>
 </table>
-<p>sim13 的 fraig 流程記憶體用量為 38 MB（參考程式 50 MB）。fraig 有時合併得比參考程式多（sim13：77261 對 77313），
-每個結果都經 <code>CIRVerify</code> 證明與原電路等價；sim13 的 fraig 加上驗證共約 107 秒。</p>
+<p>小電路的時間大半是啟動與讀檔（約 3 ms），所以倍數較小。sim13 的 fraig 流程用 36 MB（參考程式 50 MB）；加上 CIRVerify 的完整證明共 1.3 秒。
+fraig 常比參考程式多合併一些，因為它也會把閘合併到輸入。</p>
 <h3>速度從哪裡來</h3>
 <ul>
-  <li><strong>延遲建立 SAT 模型</strong>：只有被比較的閘的 fanin 錐進入求解器，每次求解需要指定值的變數大幅減少。</li>
-  <li><strong>加入已證明的等價</strong>：後面的證明可以直接使用，不必從頭推導。剖析顯示 fraig 的時間幾乎都在 MiniSat 的 propagate，
-    這兩項正是讓 propagate 處理的東西變少。</li>
-  <li><strong>fanin 相同就不問 SAT</strong>，以及<strong>反例批次模擬</strong>：減少 SAT 呼叫次數。</li>
-  <li><strong>模擬的快速路徑</strong>：群組沒被切開時不建雜湊表，sim13 的隨機模擬因此快了約 44%。</li>
+  <li><strong>換成代表再查結構</strong>：許多合併不需要證明，其餘的題目也變小。</li>
+  <li><strong>輸入少就窮舉</strong>：sim06、sim07 整個電路只有 4 個輸入，完全不需要 SAT。</li>
+  <li><strong>只決定錐內變數的求解器</strong>：不必替無關的變數找值。</li>
+  <li><strong>反例加上附近的 63 個變化</strong>：一個反例能避免許多次類似的錯誤猜測。</li>
+  <li><strong>連續陣列</strong>：模擬時記憶體由前往後讀，編譯器能用向量指令。</li>
 </ul>
-<p>每一項優化都以交錯執行的 A/B 量測（<code>scripts/ab_bench.sh</code>）確認效果、並確認輸出不變後才採用。</p>
+<h3>試了但沒有採用</h3>
+<p>AVX2 指令、更多初始樣本、累積反例再一起模擬、每個反例模擬更多字：總時間都沒有變短。剩下的時間平均分散在模擬、分組與 SAT 之間，
+要再快一個數量級，需要多執行緒或不同的證明方法。</p>
 
 <!-- ========================================================= -->
 <h1 id="s10">10. 複雜度總表、限制與未來工作</h1>
@@ -582,8 +561,8 @@ fraig 內部的結構雜湊呼叫的是不更新 <code>_lastStep</code> 的私�
 <tr><td>CIRSWeep</td><td>O(n + e)</td><td>標記 + 依 ID 掃描</td></tr>
 <tr><td>CIROPTimize</td><td>O(n + e)</td><td>一遍 DFS</td></tr>
 <tr><td>CIRSTRash</td><td>平均 O(n + e)</td><td><code>unordered_map</code></td></tr>
-<tr><td>CIRSIMulate</td><td>每 64 個樣本 O(n)</td><td>64 位元字 + 雜湊切分</td></tr>
-<tr><td>CIRFraig</td><td>每輪 O(n) + SAT 呼叫</td><td>MiniSat、延遲 CNF、反例批次模擬</td></tr>
+<tr><td>CIRSIMulate</td><td>每 512 個樣本 O(n)</td><td>64 位元字 + 雜湊切分</td></tr>
+<tr><td>CIRFraig</td><td>O(n) + 證明</td><td>陣列、結構雜湊、窮舉、ConeSolver</td></tr>
 <tr><td>CIRVerify</td><td>O(n) + SAT 呼叫</td><td>結構雜湊圖、SAT sweeping</td></tr>
 <tr><td>CIRPrint、CIRWrite、CIRJson</td><td>O(n + e)</td><td>DFS 清單</td></tr>
 <tr><td>CIRGate -FANIn/-FANOut</td><td>O(輸出大小)</td><td>走訪標記</td></tr>
@@ -593,13 +572,13 @@ fraig 內部的結構雜湊呼叫的是不更新 <code>_lastStep</code> 的私�
 <h2>10.2 限制</h2>
 <ul>
   <li>只處理組合電路（AIGER 的 latch 數必須為 0），只支援 ASCII 格式。</li>
-  <li>使用的 MiniSat 版本沒有衝突數上限，極難的 SAT 問題無法中途放棄；GUI 目前也不能取消執行中的指令。</li>
+  <li>CIRVerify 使用的 MiniSat 沒有衝突數上限，極難的問題無法中途放棄；GUI 目前也不能取消執行中的指令。</li>
   <li>GUI 在數萬個閘以上仍可使用，但拖曳與縮放會變慢；它的用途是觀察中小型電路的化簡過程。</li>
 </ul>
 
 <h2>10.3 未來工作</h2>
 <ul>
-  <li>為 SAT 呼叫加上衝突上限，超過就放棄這一對（保持正確，只是少合併一些），讓最壞情況的時間有界。</li>
+  <li>以多執行緒平行處理模擬與證明。</li>
   <li>支援二進位 AIGER（<code>.aig</code>）與 latch（序向電路），後者需要以 latch 輸出為自由變數做組合部分的化簡。</li>
   <li>GUI 支援取消指令，以及只顯示某個閘的 fanin／fanout 錐，讓大電路也容易觀察。</li>
   <li>以 cut-based rewriting 等方法做更強的結構化簡，與 FRAIG 互補。</li>

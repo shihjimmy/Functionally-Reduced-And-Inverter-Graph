@@ -16,7 +16,7 @@ bool initCommonCmd(CmdParser& parser);
 
 // A command that needs the parser itself (HELp lists the commands, HIStory
 // prints the history, DOfile opens a script).  The parser owns the command
-// and outlives it, so a reference is safe (stage 8: no global cmdMgr).
+// and outlives it, so a reference is safe.
 class ParserCommand : public CmdExec
 {
 public:
@@ -61,7 +61,7 @@ public:
    void help() const override;
 };
 
-// USAGE owns the time/memory counters (stage 8: they were the global
+// USAGE owns the time/memory counters (they used to be the global
 // "myUsage").  The command is created at start-up, so the counters start
 // when the program starts, as before.
 class UsageCmd final : public CmdExec

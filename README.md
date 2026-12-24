@@ -36,7 +36,7 @@ five steps:
 | **Optimize** | Constant propagation and trivial rules: `a&0=0`, `a&1=a`, `a&a=a`, `a&!a=0` | The two fanins only |
 | **Strash** | Merge AND gates with identical fanins (structural hashing) | Hash table |
 | **Simulate** | Group gates whose values have always been equal (or always opposite) so far into *FEC groups* (functionally equivalent candidates) | 64-bit parallel simulation |
-| **Fraig** | Ask a SAT solver whether each candidate pair really is equivalent: merge if proven, otherwise use the counterexample to split the groups further | MiniSat |
+| **Fraig** | Ask a SAT solver whether each candidate pair really is equivalent: merge if proven, otherwise use the counterexample to split the groups further | Structure, exhaustive simulation, or SAT |
 
 Simulation can only say "maybe equal" (it tried finitely many inputs) or "definitely different";
 SAT can say "definitely equal" but is expensive (NP-complete). Most of the engineering is about
@@ -49,14 +49,15 @@ letting cheap methods handle almost everything and keeping each SAT query small.
 - **Independent equivalence checker (`CIRVerify`)**: re-parses the original file into its own graph
   and proves the current circuit equivalent using structural hashing, random simulation and SAT
   sweeping; if they differ it reports a counterexample that has been re-simulated to confirm it.
-  It deliberately shares no code with the reduction engine, so a bug there cannot hide itself.
+  Its conclusions use another parser, another graph and another SAT solver than the reduction
+  engine, so a bug there cannot hide itself.
 - **Browser GUI**: levelized drawing of the circuit, one button per command, animations showing
   which gates were removed or rewired, FEC groups colored, long commands running in the background
   with a progress bar.
-- **Fast**: the complete fraig flow is 2–7× faster than the course reference implementation, and
+- **Fast**: the complete fraig flow is 33–581× faster than the course reference implementation, and
   every result is verified equivalent (Section 5).
 - **Engineering**: C++17, explicit ownership (`unique_ptr` owns, raw pointers borrow), no global
-  variables, CMake, 92 automated tests, GitHub Actions with g++, clang++ and
+  variables, CMake, 102 automated tests, GitHub Actions with g++, clang++ and
   AddressSanitizer + UBSan, zero compiler warnings.
 
 ---
@@ -80,7 +81,7 @@ Requires a C++17 compiler (g++ 9+ or clang++ 10+) and CMake 3.16+.
 ```bash
 cmake -S . -B build -G Ninja        # drop "-G Ninja" if you don't have ninja
 cmake --build build                 # -> build/fraig
-ctest --test-dir build -j4          # all 92 tests
+ctest --test-dir build -j4          # all 102 tests
 ```
 
 GoogleTest is fetched with git at configure time; add `-DFRAIG_UNIT_TESTS=OFF` to build offline.
@@ -143,11 +144,12 @@ print the specified error message and leave the circuit unchanged.
   └───────────────────────────────┬──────────────────────────────┘
                                   ▼ CmdExec::exec()
   ┌──────────────────────────────────────────────────────────────┐
-  │ cir layer: circuit commands → CirMgr (netlist, all algorithms,  │
-  │            flow rules);  CirVerify (independent checker)        │
+  │ cir layer: commands → CirMgr → Netlist, SimState                │
+  │            (gates as objects, file I/O, reports, flow rules)    │
   └───────────────┬────────────────────────────────┬─────────────┘
                   ▼                                ▼
-             util (helpers)                 sat (MiniSat, third party)
+     core (algorithms on arrays:        cirVerify → sat (MiniSat)
+     simulation, classes, SAT sweeping)  independent checker
 ```
 
 Dependencies only point downward: the `cmd` layer knows nothing about circuits, so it could be
@@ -162,18 +164,27 @@ command. The CLI and the GUI therefore cannot behave differently.
 | Class | Responsibility | Ownership |
 |---|---|---|
 | `CirSession` | "The current circuit" (possibly none) | Owns a `unique_ptr<CirMgr>`; held by `main()` |
-| `CirMgr` | One circuit: AIGER I/O, sweep / optimize / strash / simulation / fraig, reports, flow rules, invariant checks | Owns every gate |
-| `CirGate` | Abstract gate base; subclasses `CirPiGate`, `CirPoGate`, `CirAigGate`, `CirConstGate`, `CirUndefGate` | Owned by `CirMgr` |
+| `CirMgr` | Puts the parts together; the flow rules. No algorithm of its own | Owns the `Netlist` and `SimState` |
+| `Netlist` | The circuit as a graph of gates; keeps fanins, fanouts and derived lists consistent while it is edited | Owns every gate |
+| `SimState` | What simulation found: gate values and FEC groups | Owns its tables |
+| `CirGate` | Abstract gate; subclasses `CirPiGate`, `CirPoGate`, `CirAigGate`, `CirConstGate`, `CirUndefGate` | Owned by `Netlist` |
 | `CirGateV` | An edge: gate pointer + inversion bit in 8 bytes | Borrows a gate |
 | `CmdParser` | Command registry, line reading, dofiles, history | Owns all command objects; held by `main()` |
 | `CmdExec` | Abstract command interface (`exec`, `usage`, `help`) | |
 | `CirCommand` / `ParserCommand` | Command bases holding a `CirSession&` / `CmdParser&` | Borrow |
 | `GuiServer` | HTTP server and background job | Owns the job record, borrows `CmdParser` |
-| `AagFile`, `Graph`, `Simulator`, `SatSweeper` | The independent checker behind `CIRVerify` | Private to `cirVerify.cpp` |
+| `core::FlatAig` | The AIG as two arrays in topological order | |
+| `core::SatSweeper` | Finds and proves all equal nodes of a `FlatAig` | Owns a `PatternSim`, `CandidateClasses`, `ConeSolver` |
+| `AagFile`, `Graph`, `ProvenNodes` | The independent checker behind `CIRVerify` | Private to `cirVerify.cpp` |
 
 **Ownership rule:** `std::unique_ptr` means *owns*, a raw pointer or reference means *borrows*.
-Apart from MiniSat there is no hand-written `new`/`delete` and no global variable; everything an
-object needs comes through its constructor or parameters.
+Outside MiniSat there is no hand-written `delete` and no mutable global state; everything an object
+needs comes through its constructor or parameters.
+
+**Objects outside, arrays inside.** Editing and reporting want gates as objects. Simulation and
+proofs only read the same structure millions of times, where following pointers is slow. So the
+heavy algorithms work on a copy of the netlist as plain arrays (`FlatAig`), and only their result
+is applied to the gate objects.
 
 ---
 
@@ -182,29 +193,26 @@ object needs comes through its constructor or parameters.
 Full explanations, correctness arguments and complexity analysis are in
 [`docs/report.pdf`](docs/report.pdf) Chapter 6 and [`docs/DESIGN.md`](docs/DESIGN.md).
 
-- **Data structures.** Gates live in `vector<unique_ptr<CirGate>>` indexed by ID. A fanin edge is a
-  `CirGateV` whose lowest pointer bit stores the inversion. Fanout lists are kept separately. The DFS
-  list is a post-order walk from the POs, so every gate comes after its fanins.
-- **Sweep / Optimize / Strash.** One pass in DFS order is enough because a gate's fanins are final
-  by the time it is visited. Merging a gate moves all its fanouts to the new driver and *retires*
-  the gate: ownership moves to a retired list and memory is released only when the command ends,
-  so pointers held by an in-progress traversal stay valid.
-- **Simulation.** Each gate's value is a 64-bit word, so one pass simulates 64 patterns (AND is
-  bitwise `&`). FEC groups treat `v` and `~v` as the same group and record each member's phase;
-  later batches split a group only by phase-corrected values. Random simulation stops when the
-  groups have not changed for several consecutive batches.
-- **Fraig.** In DFS order, the first member of each group is its representative and every other
-  member is compared with it:
-  - identical fanin edges → equivalent, merge without SAT;
-  - otherwise ask SAT whether the two can differ. UNSAT → merge, and add the proven equivalence to
-    the solver so later proofs get easier. SAT → keep the model as a counterexample; every 64
-    counterexamples are simulated to split the groups.
-  - The SAT model is built lazily: only the fanin cones of compared gates enter the solver.
-  - The representative always comes earlier in DFS order, so merging can never create a cycle.
-- **CIRVerify.** Both circuits are built into one structurally hashed graph. Each output pair is
-  decided by structure, then random simulation, then *SAT sweeping*, which proves internal nodes
-  equivalent from inputs to outputs so that every SAT query only covers a small region.
-  Counterexamples are re-simulated before they are reported.
+- **Data structures.** A `Netlist` owns its gates in a `vector<unique_ptr<CirGate>>` indexed by ID.
+  An edge is a `CirGateV` whose lowest pointer bit stores the inversion. The DFS list is a
+  post-order walk from the POs, so every gate comes after its fanins.
+- **Sweep / Optimize / Strash.** One pass in DFS order is enough, because a gate's fanins are final
+  when it is visited. Removed gates stay in memory until `commit()`, so a traversal in progress
+  never holds a dangling pointer.
+- **Simulation.** 512 patterns per walk (eight 64-bit words per node). FEC groups treat `v` and `~v`
+  as the same group; each member's phase is fixed by the first pattern, and later patterns split a
+  group by phase-corrected values. Random simulation stops when the groups no longer change.
+- **Fraig (SAT sweeping).** In topological order, for every node:
+  - replace its fanins by their proven representatives; if the node is now trivial or identical to
+    an existing AND, merge it without any proof (often most of the merges);
+  - otherwise compare it with the one earlier node in its simulation class: by trying all input
+    combinations if the two cones have at most 12 inputs, else with `ConeSolver`, a small CDCL
+    solver that only decides variables inside the two cones;
+  - if they differ, simulate the counterexample together with 63 one-input variations of it.
+- **CIRVerify.** Both circuits go into one structurally hashed graph; output pairs are decided by
+  structure, random simulation, then SAT sweeping. Conclusions rest on its own parser, its own graph
+  and MiniSat, not on the solver that fraig uses, so an error in one cannot hide in the other.
+  Counterexamples are evaluated again before they are reported.
 
 ---
 
@@ -213,18 +221,21 @@ Full explanations, correctness arguments and complexity analysis are in
 Measured against the course reference implementation in the same run (`scripts/bench.py`;
 Linux, 2 CPUs, g++ 13, `-O3`):
 
-| Circuit | Flow | Reference | fraig | Final AIGs (ref / fraig) |
-|---|---|---:|---:|---|
-| sim07 | random sim → fraig → sweep → optimize | 6.41 s | 1.49 s | 1175 / 1175 |
-| sim12 | same | 2.12 s | 0.29 s | 0 / 0 |
-| C7552 | same | 0.39 s | 0.09 s | 497 / 497 |
-| sim13 (~85k gates) | same | 69.8 s | 21.8 s | 77313 / 77261 |
-| sim13 | random simulation | 10.7 s | 1.9 s | – |
-| sim13 | simulate a 76 MB pattern file | 1.17 s | 1.15 s | – |
+| Circuit | Flow | Reference | fraig | Speedup | Final AIGs (ref / fraig) |
+|---|---|---:|---:|---:|---|
+| sim07 | random sim → fraig → sweep → optimize | 6.39 s | 0.011 s | 581× | 1175 / 1171 |
+| sim13 (~82k ANDs) | same | 51.9 s | 0.38 s | 137× | 77313 / 77213 |
+| sim12 | same | 2.11 s | 0.029 s | 72× | 0 / 0 |
+| C7552 | same | 0.42 s | 0.0071 s | 59× | 497 / 497 |
+| sim06 | same | 0.28 s | 0.0049 s | 57× | 531 / 528 |
+| C5315 | same | 0.18 s | 0.0055 s | 33× | 1001 / 1001 |
+| sim13 | random simulation | 9.55 s | 0.19 s | 50× | – |
+| sim13 | simulate a 76 MB pattern file | 1.15 s | 0.17 s | 7× | – |
 
-fraig sometimes merges more than the reference (sim13: 77261 vs 77313 AND gates); every result is
-proven equivalent to the original by `CIRVerify`. Memory usage and the full history are in
-[`docs/benchmarks.md`](docs/benchmarks.md).
+Times include program start and file reading, which is most of the time for the small circuits.
+fraig often merges more than the reference (it also merges gates into inputs); every result is
+proven equivalent to the original by `CIRVerify` (sim13: 1.3 s for the flow and the proof). What was
+tried, what helped and what did not is in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ---
 
@@ -234,13 +245,13 @@ proven equivalent to the original by `CIRVerify`. Memory usage and the full hist
 |---|---|---|
 | Golden outputs (59) | Command output compared byte for byte with verified results; fraig cases end with `CIRVerify` | no |
 | Random circuits (200, in ctest) | Random circuits with edge cases (UNDEF, unused gates, constant inputs, duplicate fanins) must pass `CIRVerify` after the full flow | no |
-| Unit tests (32, GoogleTest) | Internal invariants after every netlist-changing command, edge and gate types, flow rules | no |
+| Unit tests (42, GoogleTest) | `ConeSolver` against brute force and MiniSat; `SatSweeper` must find *exactly* the equal nodes; netlist invariants after every command; edge and gate types; flow rules | no |
 | Differential testing | `tests/fuzz_diff.sh`: thousands of random circuits, 7 command flows, compared with the reference | yes |
 | Parser fuzzing | `tests/fuzz_parser.sh`: corrupted files must produce the reference's error messages and never crash | yes |
 | Checker self-test | `tests/verifier_selftest.sh`: deliberately broken circuits; `CIRVerify`'s verdicts and counterexamples must match the reference | yes |
 | Sanitizers, valgrind | ASan + UBSan run all tests; valgrind reports no errors and no leaked memory | no |
 
-GitHub Actions builds with g++ and clang++ (warnings as errors) and with sanitizers, and runs all 92
+GitHub Actions builds with g++ and clang++ (warnings as errors) and with sanitizers, and runs all 102
 ctest tests on every push and pull request.
 
 ---
@@ -248,9 +259,9 @@ ctest tests on every push and pull request.
 ## 7. Repository layout
 
 ```
-src/cir/        circuit: CirMgr, gates, commands, AIGER parser, sweep/optimize (cirOpt),
-                simulation (cirSim), strash/fraig (cirFraig), CIRVerify (cirVerify),
-                invariant checks (cirCheck), JSON
+src/core/       algorithms on arrays: FlatAig, PatternSim, CandidateClasses, ConeSolver, SatSweeper
+src/cir/        the circuit: Netlist, gates, CirMgr, commands, AIGER reader/writer, sweep/optimize/strash
+                (cirOpt), simulation (cirSim), fraig (cirFraig), CIRVerify (cirVerify), reports, JSON
 src/cmd/        command framework: CmdParser and general commands
 src/main/       main(), GUI server and embedded web page
 src/util/       helpers
@@ -260,8 +271,8 @@ ref/            course reference binaries (Linux and macOS), used by the compari
 tests/          golden test cases, unit tests, random-circuit and fuzzing tools
 tests.fraig/    benchmark circuits and simulation patterns (pattern.13 is gzipped)
 scripts/        comparison with the reference, equivalence checking, benchmarking
-docs/           design report (report.pdf, source in docs/report/), design notes,
-                design decision records, benchmark log, course specification
+docs/           design report (report.pdf, source in docs/report/), design notes (DESIGN.md),
+                benchmarks, the original FRAIG paper, course specification
 review/         study notes (Traditional Chinese): C++, memory, system design, development workflow
 ```
 

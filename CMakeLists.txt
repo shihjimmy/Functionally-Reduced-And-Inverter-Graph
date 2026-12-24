@@ -69,7 +69,17 @@ add_library(cmd STATIC
 target_include_directories(cmd PUBLIC src/cmd)
 target_link_libraries(cmd PUBLIC util)
 
+# The algorithms on plain arrays.  Knows nothing about gates or commands.
+add_library(core STATIC
+  src/core/candidateClasses.cpp
+  src/core/coneSolver.cpp
+  src/core/patternSim.cpp
+  src/core/satSweeper.cpp)
+target_include_directories(core PUBLIC src/core)
+
 add_library(cir STATIC
+  src/cir/aagReader.cpp
+  src/cir/aagWriter.cpp
   src/cir/cirCheck.cpp
   src/cir/cirCmd.cpp
   src/cir/cirFraig.cpp
@@ -77,10 +87,13 @@ add_library(cir STATIC
   src/cir/cirJson.cpp
   src/cir/cirMgr.cpp
   src/cir/cirOpt.cpp
+  src/cir/cirReport.cpp
   src/cir/cirSim.cpp
-  src/cir/cirVerify.cpp)
+  src/cir/cirVerify.cpp
+  src/cir/flatView.cpp
+  src/cir/netlist.cpp)
 target_include_directories(cir PUBLIC src/cir)
-target_link_libraries(cir PUBLIC cmd sat util)
+target_link_libraries(cir PUBLIC core cmd sat util)
 
 # ---------------------------------------------------------------------------
 # The executable.  It is written to <build dir>/fraig.
@@ -92,7 +105,7 @@ add_executable(fraig
 find_package(Threads REQUIRED)
 target_link_libraries(fraig PRIVATE cir cmd sat util Threads::Threads)
 
-foreach(t util cmd cir fraig)
+foreach(t util core cmd cir fraig)
   target_link_libraries(${t} PRIVATE fraig_warnings)
 endforeach()
 

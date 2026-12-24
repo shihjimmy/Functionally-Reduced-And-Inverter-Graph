@@ -4,9 +4,9 @@
   Synopsis     [ Export the circuit as JSON (for the GUI front end) ]
 ****************************************************************************/
 
-#include <iostream>
-#include "cirMgr.h"
-#include "cirGate.h"
+#include <ostream>
+#include "aagWriter.h"
+#include "simState.h"
 
 using namespace std;
 
@@ -48,20 +48,19 @@ writeIdArray(ostream& os, const IdList& ids)
 }
 
 void
-CirMgr::writeJson(ostream& os) const
+writeJson(ostream& os, const Netlist& netlist, const SimState& sim)
 {
-   vector<int> dfsPos(getNumTots(), -1);
-   for (size_t i = 0; i < _dfsList.size(); ++i)
-      dfsPos[_dfsList[i]->getGid()] = int(i);
+   vector<int> dfsPos(netlist.numIds(), -1);
+   for (size_t i = 0; i < netlist.dfsList().size(); ++i)
+      dfsPos[netlist.dfsList()[i]->getGid()] = int(i);
 
    os << "{\"gates\":[";
    bool first = true;
-   for (unsigned id = 0, n = getNumTots(); id < n; ++id) {
-      const CirGate* g = getGate(id);
+   for (unsigned id = 0; id < netlist.numIds(); ++id) {
+      const CirGate* const g = netlist.gate(id);
       if (!g) continue;
       os << (first ? "" : ",") << "\n{\"id\":" << id
-         << ",\"type\":\"" << g->typeName() << "\",\"line\":"
-         << g->getLineNo();
+         << ",\"type\":\"" << g->typeName() << "\",\"line\":" << g->getLineNo();
       first = false;
       if (!g->getName().empty()) { os << ",\"name\":"; writeJsonString(os, g->getName().c_str()); }
       os << ",\"in\":[";
@@ -69,24 +68,27 @@ CirMgr::writeJson(ostream& os) const
          const CirGateV in = g->fanin(i);
          os << (i ? "," : "") << '[' << in.gateId() << ',' << in.isInv() << ']';
       }
+      const unsigned group = sim.groupOf(id);
       os << "],\"dfs\":" << dfsPos[id]
-         << ",\"fec\":" << (g->isFEC() ? int(g->getFECId() / 2) : -1) << '}';
+         << ",\"fec\":" << (group == SimState::kNoGroup ? -1 : int(group)) << '}';
    }
+   const auto writeGateIds = [&os](const auto& gates) {
+      const char* separator = "";
+      for (const auto* g : gates) { os << separator << g->getGid(); separator = ","; }
+   };
    os << "],\n\"pis\":[";
-   for (unsigned i = 0; i < getNumPIs(); ++i)
-      os << (i ? "," : "") << getPi(i)->getGid();
+   writeGateIds(netlist.pis());
    os << "],\"pos\":[";
-   for (unsigned i = 0; i < getNumPOs(); ++i)
-      os << (i ? "," : "") << getPo(i)->getGid();
+   writeGateIds(netlist.pos());
    os << "],\n\"fec\":[";
-   for (size_t i = 0; i < _fecGrps.size(); ++i) {
+   for (size_t i = 0; i < sim.groups().size(); ++i) {
       os << (i ? "," : "");
-      writeIdArray(os, _fecGrps[i]);
+      writeIdArray(os, sim.groups()[i]);
    }
    os << "],\"floating\":";
-   writeIdArray(os, _floatList);
+   writeIdArray(os, netlist.floating());
    os << ",\"unused\":";
-   writeIdArray(os, _unusedList);
-   os << ",\"stats\":{\"pi\":" << getNumPIs() << ",\"po\":" << getNumPOs()
-      << ",\"aig\":" << getNumAigs() << "}}";
+   writeIdArray(os, netlist.unused());
+   os << ",\"stats\":{\"pi\":" << netlist.pis().size() << ",\"po\":" << netlist.pos().size()
+      << ",\"aig\":" << netlist.numAigs() << "}}";
 }

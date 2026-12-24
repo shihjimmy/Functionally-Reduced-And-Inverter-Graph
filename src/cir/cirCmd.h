@@ -15,8 +15,8 @@
 // Registers the cir commands; they all work on "session".
 bool initCirCmd(CmdParser& parser, CirSession& session);
 
-// Base of every cir command: it keeps a reference to the session (stage 8:
-// there is no global cirMgr); circuit() is the current circuit or nullptr.
+// Base of every cir command: keeps a reference to the session; circuit() is
+// the current circuit, or nullptr if none has been read.
 class CirCommand : public CmdExec
 {
 public:

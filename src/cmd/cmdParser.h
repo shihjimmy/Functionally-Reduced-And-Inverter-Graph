@@ -74,7 +74,7 @@ public:
    virtual void help() const = 0;
 
    void setOptCmd(const std::string& str) { _optCmd = str; }
-   bool checkOptCmd(const std::string& check) const;  // Removed for TODO...
+   bool checkOptCmd(const std::string& check) const;
    const std::string& getOptCmd() const { return _optCmd; }
 
 protected:
@@ -87,12 +87,6 @@ private:
    std::string            _optCmd;
 };
 
-// Stage 9: the commands used to be declared with a macro, CmdClass(T).
-// They are ordinary classes now (cmdCommon.h, cirCmd.h): the compiler checks
-// them like any other code, "override" catches a wrong signature, and a
-// debugger shows real source lines.
-
-
 //----------------------------------------------------------------------
 //    Base class : CmdParser
 //----------------------------------------------------------------------
@@ -102,7 +96,7 @@ class CmdParser
 #define READ_BUF_SIZE    65536
 #define PG_OFFSET        10
 
-// The parser OWNS every registered command (docs/OWNERSHIP.md).
+// The parser OWNS every registered command (see docs/DESIGN.md).
 using CmdMap = std::map<const std::string, std::unique_ptr<CmdExec>>;
 
 public:
@@ -140,10 +134,10 @@ private:
    bool readCmd(std::istream&);
    CmdExec* parseCmd(std::string&);
    void listCmd(const std::string&);
-   bool listCmdDir(const std::string&);  // Removed for TODO...
+   bool listCmdDir(const std::string&);
    void printPrompt() const { std::cout << _prompt; }
-   bool pushDofile();  // Removed for TODO's
-   bool popDofile();   // Removed for TODO's
+   bool pushDofile();
+   bool popDofile();
 
    // Helper functions
    bool moveBufPtr(char* const);

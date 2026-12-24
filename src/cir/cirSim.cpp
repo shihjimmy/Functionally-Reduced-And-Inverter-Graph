@@ -1,307 +1,280 @@
 /****************************************************************************
   FileName     [ cirSim.cpp ]
   PackageName  [ cir ]
-  Synopsis     [ Define cir simulation functions ]
+  Synopsis     [ The simulation commands ]
   Author       [ Chung-Yang (Ric) Huang ]
   Copyright    [ Copyleft(c) 2008-present LaDs(III), GIEE, NTU, Taiwan ]
 ****************************************************************************/
 
-#include <fstream>
-#include <iostream>
-#include <iomanip>
 #include <algorithm>
-#include <unordered_map>
-#include <cassert>
-#include "cirMgr.h"
-#include "cirGate.h"
-#include "util.h"
+#include <istream>
+#include <iostream>
+#include <string>
+#include <string_view>
 
-using namespace std;
+#include "patternSim.h"
+#include "simState.h"
 
-/**************************************************************************
-   Parallel-pattern simulation
-   ---------------------------
-   Every gate value is a 64-bit word: bit k is the gate's value under
-   pattern k. One pass over the DFS list therefore simulates 64 patterns,
-   and the cost per pass is O(#gates).
+using core::Node;
+using core::Word;
+using std::cerr;
+using std::cout;
+using std::endl;
+using std::flush;
 
-   FEC groups
-   ----------
-   Gates that have produced identical (or exactly inverted) words so far are
-   candidates for being equivalent. After each pass every group is split by
-   its members' new values using a hash map from "normalized value" to
-   sub-group, i.e. O(1) expected per member, O(#gates) per pass.
-   Normalizing: a value v and its complement ~v belong to the same group,
-   so the key is whichever of v / ~v has bit 0 cleared, and the member's
-   phase records whether it was complemented.
-**************************************************************************/
+namespace {
 
+constexpr std::size_t kBits  = 64;     // patterns in a word
+constexpr std::size_t kWords = 8;      // words simulated in one walk
 
-/************************************************/
-/*   Public member functions about Simulation   */
-/************************************************/
-// Simulate random patterns until the FEC groups stop changing for a number
-// of consecutive passes. Bigger circuits get more patience, because one
-// pass is less likely to split anything in a big circuit.
-void
-CirMgr::randomSim()
+// Splits a stream into white-space separated words, reading big blocks (a
+// pattern file can be tens of megabytes).
+class TokenReader
 {
-   assert(!whyNot(CirStep::Simulate));
-   _lastStep = CirStep::Simulate;
-   const size_t nPi = getNumPIs();
-   const size_t maxStablePasses = std::clamp<size_t>(getNumAigs() / 100, 4, 32);
+public:
+   explicit TokenReader(std::istream& in) : _in(in) {}
 
-   vector<size_t> piWords(nPi);
-   size_t nPatterns = 0, stablePasses = 0;
-   while (stablePasses < maxStablePasses) {
-      const size_t oldGroups = _fecGrps.size();
-      size_t oldMembers = 0;
-      for (const IdList& grp : _fecGrps) oldMembers += grp.size();
-
-      for (size_t& w : piWords) w = _rng();
-      simulatePatterns(piWords, kPatternWidth);
-      nPatterns += kPatternWidth;
-      cout << "\rTotal #FEC Group = " << _fecGrps.size() << flush;
-
-      size_t newMembers = 0;
-      for (const IdList& grp : _fecGrps) newMembers += grp.size();
-      const bool changed = (_fecGrps.size() != oldGroups) ||
-                           (newMembers != oldMembers);
-      stablePasses = changed ? 0 : stablePasses + 1;
-   }
-   cout << "\r" << nPatterns << " patterns simulated." << endl;
-}
-
-// Read patterns ("0101...", one per whitespace-separated token) and
-// simulate them 64 at a time. A malformed pattern stops the simulation;
-// the patterns of the unfinished 64-pattern chunk are then dropped.
-void
-CirMgr::fileSim(ifstream& patternFile)
-{
-   assert(!whyNot(CirStep::Simulate));
-   _lastStep = CirStep::Simulate;   // even if the file has an error (as the reference)
-   const size_t nPi = getNumPIs();
-   vector<size_t> piWords(nPi, 0);
-   size_t nInChunk = 0, nPatterns = 0;
-   bool error = false;
-
-   string pattern;
-   while (patternFile >> pattern) {
-      if (pattern.size() != nPi) {
-         cerr << "\nError: Pattern(" << pattern << ") length(" << pattern.size()
-              << ") does not match the number of inputs(" << nPi
-              << ") in a circuit!!" << endl;
-         error = true; break;
-      }
-      size_t bad = pattern.find_first_not_of("01");
-      if (bad != string::npos) {
-         cerr << "\nError: Pattern(" << pattern << ") contains a non-0/1 "
-              << "character(\'" << pattern[bad] << "\')." << endl;
-         error = true; break;
-      }
-      for (size_t i = 0; i < nPi; ++i)
-         if (pattern[i] == '1') piWords[i] |= (size_t(1) << nInChunk);
-
-      if (++nInChunk == kPatternWidth) {
-         simulatePatterns(piWords, nInChunk);
-         nPatterns += nInChunk;
-         cout << "\rTotal #FEC Group = " << _fecGrps.size() << flush;
-         nInChunk = 0;
-         fill(piWords.begin(), piWords.end(), 0);
+   // Empty at the end.  Valid until the next call.
+   std::string_view next() {
+      for (;;) {
+         while (_pos < _end && isSpace(_buf[_pos])) ++_pos;
+         std::size_t stop = _pos;
+         while (stop < _end && !isSpace(_buf[stop])) ++stop;
+         if (stop < _end || !fill()) {
+            const std::string_view token(_buf.data() + _pos, stop - _pos);
+            _pos = stop;
+            return token;
+         }
       }
    }
-   if (!error && nInChunk > 0) {   // last, partially filled chunk
-      simulatePatterns(piWords, nInChunk);   // unused bits are all-0 patterns
-      nPatterns += nInChunk;
-      cout << "\rTotal #FEC Group = " << _fecGrps.size() << flush;
+
+private:
+   static bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+   // Moves the unfinished token to the front and reads more behind it.
+   bool fill() {
+      if (!_in) return false;
+      std::copy(_buf.begin() + std::ptrdiff_t(_pos), _buf.begin() + std::ptrdiff_t(_end), _buf.begin());
+      _end -= _pos;
+      _pos = 0;
+      if (_buf.size() < _end + kBlock) _buf.resize(_end + kBlock);
+      _in.read(_buf.data() + _end, std::streamsize(kBlock));
+      _end += std::size_t(_in.gcount());
+      return true;
    }
-   cout << "\r" << nPatterns << " patterns simulated." << endl;
-}
 
-/*************************************************/
-/*   Private member functions about Simulation   */
-/*************************************************/
-// One 64-pattern pass: set the input words, evaluate the DFS list in
-// order, log, and refine the FEC groups. "nPatterns" (<= 64) only limits
-// the log. "words" holds one word per PI; UNDEF gates are simulated as 0,
-// unless "words" also has one word per UNDEF gate (fraig's
-// counter-examples carry the UNDEF values of the SAT model).
-void
-CirMgr::simulatePatterns(const vector<size_t>& words, size_t nPatterns)
+   static constexpr std::size_t kBlock = std::size_t(1) << 20;
+   std::istream&     _in;
+   std::vector<char> _buf;
+   std::size_t       _pos = 0, _end = 0;
+};
+
+} // namespace
+
+// The arrays needed while one command runs.
+class SimState::Run
 {
-   const size_t nPi = getNumPIs();
-   for (size_t i = 0; i < nPi; ++i)
-      getPi(i)->setPValue(words[i]);
-   for (size_t j = 0; j < _undefList.size(); ++j)
-      getGate(_undefList[j])->setPValue(nPi + j < words.size() ? words[nPi + j] : 0);
-   for (CirGate* g : _dfsList) g->pSim();   // PI / CONST: no-op
-
-   if (_simLog) writeSimLog(words, nPatterns);
-   refineFECGroups();
-}
-
-// One line per pattern: "<PI bits> <PO bits>", first PI / PO leftmost.
-void
-CirMgr::writeSimLog(const vector<size_t>& piWords, size_t nPatterns) const
-{
-   string line;
-   for (size_t k = 0; k < nPatterns; ++k) {
-      line.clear();
-      for (size_t i = 0; i < getNumPIs(); ++i)
-         line += ((piWords[i] >> k) & 1) ? '1' : '0';
-      line += ' ';
-      for (unsigned i = 0, n = getNumPOs(); i < n; ++i)
-         line += ((getPo(i)->getPValue()() >> k) & 1) ? '1' : '0';
-      *_simLog << line << '\n';
+public:
+   Run(SimState& state, const Netlist& netlist, std::ostream* log)
+      : _state(state), _netlist(netlist), _log(log), _view(netlist), _sim(_view.aig, kWords),
+        _classes(_view.aig.size(), state._haveGroups ? core::CandidateClasses::Members() : candidates())
+   {
+      if (!state._haveGroups) return;
+      for (const IdList& group : state._groups) {      // continue from the last command
+         core::CandidateClasses::Members m;
+         for (unsigned lit : group) {
+            if (!netlist.gate(lit / 2)) continue;
+            m.push_back(_view.nodeOfId[lit / 2]);
+            _classes.setPhase(m.back(), lit & 1);
+         }
+         _classes.addClass(std::move(m));
+      }
    }
-}
 
-// After the first simulated word: CONST 0 and every AIG gate of the DFS
-// list, grouped by value, where v and ~v go to the same group.
-void
-CirMgr::initFECGroups()
-{
-   markDfsCone();
-   IdList all(1, 0);   // CONST 0 (litId 0) first: IDs stay ascending
-   for (unsigned id = 1, n = getNumTots(); id < n; ++id) {
-      CirGate* g = getGate(id);
-      if (g && g->isAig() && g->isGlobalRef()) all.push_back(id * 2);
+   Word& input(std::size_t pi, std::size_t word) { return _sim.words(_view.aig.inputs()[pi])[word]; }
+
+   // UNDEF gates are simulated as 0, as the specification says.  Only the
+   // gates that groups still depend on are evaluated; that set shrinks fast
+   // at first, so it is computed again after 1, 2, 4, 8... blocks.
+   void evaluate() {
+      if (_log) _sim.run();
+      else {
+         if ((_numBlocks & (_numBlocks - 1)) == 0) _order = core::nodesToSimulate(_view.aig, _classes);
+         ++_numBlocks;
+         _sim.run(_order);
+      }
+      _classes.openBlock(_sim);
    }
-   vector<IdList> groups;
-   splitByValue(all, true, groups);
-   clearFECGroups();
-   setFECGroups(groups);
-   _fecReady = true;
+   // Uses the patterns of one word (the last word of a file may have fewer
+   // than 64) and shows the number of groups.
+   void use(std::size_t word, std::size_t numPatterns) {
+      if (_log) writeLog(word, numPatterns);
+      _classes.refine(_sim, word);
+      _lastWord = word;
+      _numPatterns += numPatterns;
+      cout << "\rTotal #FEC Group = " << _classes.numClasses() << flush;
+   }
+   const core::CandidateClasses& classes() const { return _classes; }
+
+   void finish() {
+      if (_numPatterns > 0) {
+         _sim.run();                              // now the values of all gates
+         _state._value.assign(_netlist.numIds(), 0);
+         for (Node n = 0; n < _view.aig.size(); ++n)
+            _state._value[_view.gateOf[n]->getGid()] = _sim.words(n)[_lastWord];
+         for (const CirPoGate* po : _netlist.pos())
+            _state._value[po->getGid()] = valueOf(_view.litOf(po->in0()), _lastWord);
+         _state.setGroups(_netlist, _view, _classes);
+      }
+      cout << "\r" << _numPatterns << " patterns simulated." << endl;
+   }
+
+private:
+   core::CandidateClasses::Members candidates() const {
+      core::CandidateClasses::Members all(1, 0);        // constant 0 and every AND
+      for (Node n = 1; n < _view.aig.size(); ++n)
+         if (_view.aig.isAnd(n)) all.push_back(n);
+      return all;
+   }
+   Word valueOf(core::Lit l, std::size_t word) const {
+      return _sim.words(core::nodeOf(l))[word] ^ core::maskOf(core::isInverted(l)); }
+
+   // One line per pattern: "<PI bits> <PO bits>".
+   void writeLog(std::size_t word, std::size_t numPatterns) {
+      std::string line;
+      for (std::size_t k = 0; k < numPatterns; ++k) {
+         line.clear();
+         for (std::size_t i = 0; i < _netlist.pis().size(); ++i) line += char('0' + ((input(i, word) >> k) & 1));
+         line += ' ';
+         for (const CirPoGate* po : _netlist.pos())
+            line += char('0' + ((valueOf(_view.litOf(po->in0()), word) >> k) & 1));
+         *_log << line << '\n';
+      }
+   }
+
+   SimState&              _state;
+   const Netlist&         _netlist;
+   std::ostream*          _log;
+   FlatView               _view;
+   core::PatternSim       _sim;
+   core::CandidateClasses _classes;
+   std::vector<Node>      _order;
+   std::size_t            _numBlocks = 0, _lastWord = 0, _numPatterns = 0;
+};
+
+// Stops when a number of words in a row has not split any group.  Bigger
+// circuits get more patience, because there one word finds less.
+void SimState::simulateRandom(const Netlist& netlist, std::ostream* log)
+{
+   Run run(*this, netlist, log);
+   const std::size_t patience = std::clamp<std::size_t>(netlist.numAigs() / 100, 4, 32);
+   std::size_t unchanged = 0, groups = _groups.size(), members = 0;
+   for (const IdList& g : _groups) members += g.size();
+   while (unchanged < patience) {
+      for (std::size_t w = 0; w < kWords; ++w)
+         for (std::size_t i = 0; i < netlist.pis().size(); ++i) run.input(i, w) = _rng();
+      run.evaluate();
+      for (std::size_t w = 0; w < kWords && unchanged < patience; ++w) {
+         run.use(w, kBits);
+         const bool changed = run.classes().numClasses() != groups || run.classes().numMembers() != members;
+         groups  = run.classes().numClasses();
+         members = run.classes().numMembers();
+         unchanged = changed ? 0 : unchanged + 1;
+      }
+   }
+   run.finish();
 }
 
-// Later words: members of a group already agree, with their recorded
-// phase, on every earlier pattern. They stay together only if they still
-// agree WITH THAT SAME PHASE, so the key is the phase-corrected value.
-// (Re-grouping by "v or ~v" again would wrongly keep a pair that was equal
-// before and is inverted now.)
-void
-CirMgr::refineFECGroups()
+void SimState::simulateFile(const Netlist& netlist, std::istream& patterns, std::ostream* log)
 {
-   if (!_fecReady) { initFECGroups(); return; }
-   vector<IdList> refined;
-   for (const IdList& grp : _fecGrps) splitByValue(grp, false, refined);
-   setFECGroups(refined);
-}
+   Run run(*this, netlist, log);
+   const std::size_t numPis = netlist.pis().size();
+   TokenReader reader(patterns);
+   std::vector<Word> bits(numPis, 0);         // the word being filled, one per PI
+   std::size_t inWord = 0, fullWords = 0;
 
-// Split one candidate list by the members' current values and append the
-// resulting groups (2 members or more) to "out". A hash map from key to
-// sub-group makes this O(1) expected per member.
-//   allowInverse = true : key = v or ~v (whichever has bit 0 cleared)
-//   allowInverse = false: key = v, complemented if the member's phase is 1
-// Members are visited in ascending ID order, so new groups stay sorted;
-// phases are re-based on each new group's first member.
-void
-CirMgr::splitByValue(const IdList& members, bool allowInverse,
-                     vector<IdList>& out) const
-{
-   // The value of a member, normalized so that members that must stay
-   // together have the same key, and the member's phase relative to it.
-   auto keyOf = [&](unsigned lit, size_t& key, unsigned& phase) {
-      size_t v = getGate(lit / 2)->getPValue()();
-      if (!allowInverse && (lit & 1)) v = ~v;
-      const bool inv = allowInverse && (v & 1);
-      key = inv ? ~v : v;
-      phase = (allowInverse ? 0 : (lit & 1)) ^ inv;
+   const auto storeWord = [&] {
+      for (std::size_t i = 0; i < numPis; ++i) run.input(i, fullWords) = bits[i];
+      std::fill(bits.begin(), bits.end(), 0);
+      ++fullWords;
+   };
+   const auto simulateWords = [&](std::size_t patternsInLast) {
+      if (fullWords == 0) return;
+      run.evaluate();
+      for (std::size_t w = 0; w < fullWords; ++w) run.use(w, w + 1 < fullWords ? kBits : patternsInLast);
+      fullWords = 0;
    };
 
-   // Fast path (stage 8.5): in most rounds most groups do not split.  If
-   // every member is still there and has the same key, the group stays as
-   // it is: no hash table, no copy of the members' order.
-   if (!allowInverse && members.size() > 1) {
-      bool same = true;
-      size_t key0 = 0, key;
-      unsigned phase;
-      for (size_t i = 0; i < members.size() && same; ++i) {
-         if (!getGate(members[i] / 2)) { same = false; break; }   // merged away
-         keyOf(members[i], key, phase);
-         if (i == 0) key0 = key; else same = (key == key0);
+   bool bad = false;
+   for (std::string_view p; !(p = reader.next()).empty(); ) {
+      if (p.size() != numPis) {
+         simulateWords(kBits);
+         cerr << "\nError: Pattern(" << p << ") length(" << p.size()
+              << ") does not match the number of inputs(" << numPis << ") in a circuit!!" << endl;
+         bad = true;
+         break;
       }
-      if (same && (members[0] & 1) == 0) { out.push_back(members); return; }
+      unsigned char notBinary = 0;
+      for (std::size_t i = 0; i < numPis; ++i) {
+         const unsigned char c = (unsigned char)(p[i] ^ '0');
+         notBinary |= c & 0xFE;
+         bits[i] |= Word(c & 1) << inWord;
+      }
+      if (notBinary) {
+         simulateWords(kBits);
+         cerr << "\nError: Pattern(" << p << ") contains a non-0/1 character(\'"
+              << p[p.find_first_not_of("01")] << "\')." << endl;
+         bad = true;
+         break;
+      }
+      if (++inWord == kBits) {
+         inWord = 0;
+         storeWord();
+         if (fullWords == kWords) simulateWords(kBits);
+      }
    }
-
-   // General case: split by key.  Small groups look their key up in a
-   // vector (no allocation of a hash table); big ones use a hash table.
-   const bool small = members.size() <= 16;
-   unordered_map<size_t, size_t> subOf;   // key -> index in "subs" (big groups)
-   vector<size_t> subKey;                 // key of each sub (small groups)
-   vector<IdList> subs;
-   vector<bool> headInv;                  // value inversion of each head
-   for (unsigned lit : members) {
-      if (!getGate(lit / 2)) continue;    // merged away during fraig
-      size_t key;
-      unsigned phase;
-      keyOf(lit, key, phase);
-
-      size_t idx = subs.size();
-      if (small) {
-         for (size_t k = 0; k < subKey.size(); ++k)
-            if (subKey[k] == key) { idx = k; break; }
-         if (idx == subs.size()) subKey.push_back(key);
-      }
-      else {
-         auto [it, isNew] = subOf.try_emplace(key, subs.size());
-         if (!isNew) idx = it->second;
-      }
-      if (idx == subs.size()) {
-         subs.push_back(IdList(1, lit / 2 * 2));
-         headInv.push_back(phase);
-      }
-      else
-         subs[idx].push_back(lit / 2 * 2 + (phase != headInv[idx]));
+   if (!bad && inWord > 0) {                  // the unused bits are all-0 patterns
+      if (fullWords == kWords) simulateWords(kBits);
+      storeWord();
+      simulateWords(inWord);
    }
-   for (IdList& sub : subs)
-      if (sub.size() > 1) out.push_back(std::move(sub));
+   else if (!bad) simulateWords(kBits);
+   run.finish();
 }
 
-// Used by fraig after merging: keep only gates that still exist and are
-// still reachable from the POs (CONST 0 is always kept). If a group's first
-// member is dropped, phases are re-based so the new first one is positive.
-void
-CirMgr::purgeFECGroups()
+//----------------------------------------------------------------------
+//    FEC groups
+//----------------------------------------------------------------------
+void SimState::setGroups(const Netlist& netlist, const FlatView& view, const core::CandidateClasses& classes)
 {
-   rebuildDerivedLists();
-   markDfsCone();
-   vector<IdList> kept;
-   for (const IdList& grp : _fecGrps) {
-      IdList alive;
-      for (unsigned lit : grp) {
-         CirGate* g = getGate(lit / 2);
-         if (g && (g->isConst() || g->isGlobalRef())) alive.push_back(lit);
-      }
-      if (alive.size() < 2) continue;
-      const unsigned flip = alive[0] % 2;
-      for (unsigned& lit : alive) lit ^= flip;
-      kept.push_back(std::move(alive));
+   clearGroups();
+   _haveGroups = true;
+   _groups.reserve(classes.numClasses());
+   for (std::size_t c = 0; c < classes.numSlots(); ++c) {
+      if (classes.members(c).empty()) continue;
+      IdList group;
+      for (Node n : classes.members(c)) group.push_back(view.gateOf[n]->getGid() * 2 + classes.phase(n));
+      std::sort(group.begin(), group.end());
+      if (group[0] & 1)
+         for (unsigned& lit : group) lit ^= 1;
+      _groups.push_back(std::move(group));
    }
-   setFECGroups(kept);
+   std::sort(_groups.begin(), _groups.end(),
+             [](const IdList& a, const IdList& b) { return a[0] < b[0]; });
+
+   _groupOf.assign(netlist.numIds(), kNoGroup);
+   _inverted.assign(netlist.numIds(), 0);
+   for (std::size_t g = 0; g < _groups.size(); ++g)
+      for (unsigned lit : _groups[g]) {
+         _groupOf[lit / 2]  = unsigned(g);
+         _inverted[lit / 2] = char(lit & 1);
+      }
 }
 
-// Replace the groups by "groups" (which is consumed) and re-number _fecId:
-// every gate that was in an old group loses its old _fecId first.
-void
-CirMgr::setFECGroups(vector<IdList>& groups)
+void SimState::clearGroups()
 {
-   for (const IdList& grp : _fecGrps)
-      for (unsigned lit : grp)
-         if (CirGate* g = getGate(lit / 2)) g->resetFECId();
-   _fecGrps.swap(groups);
-   clearList(groups);
-   for (size_t i = 0; i < _fecGrps.size(); ++i)
-      for (unsigned lit : _fecGrps[i])
-         getGate(lit / 2)->setFECId(unsigned(i * 2 + lit % 2));
-}
-
-void
-CirMgr::clearFECGroups()
-{
-   for (const IdList& grp : _fecGrps)
-      for (unsigned lit : grp)
-         if (CirGate* g = getGate(lit / 2)) g->resetFECId();
-   clearList(_fecGrps);
-   _fecReady = false;
+   _groups.clear();
+   _groupOf.clear();
+   _inverted.clear();
+   _haveGroups = false;
 }

@@ -89,7 +89,7 @@ private:
 };
 
 // The server: one per runGuiServer() call.  It runs commands through the
-// CmdParser it was given (stage 8: there is no global cmdMgr) and owns the
+// CmdParser it was given and owns the
 // background job's state.
 class GuiServer
 {
