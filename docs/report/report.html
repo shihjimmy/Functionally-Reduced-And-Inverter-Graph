@@ -212,8 +212,8 @@ Result: EQUIVALENT</code></pre>
 <h1 id="s3">3. 系統架構</h1>
 
 <h2>3.1 分層與依賴方向</h2>
-<figure><img src="../images/architecture.svg" style="width:82%"><figcaption>圖 3-1　分層架構：箭頭是呼叫方向，下層不認識上層</figcaption></figure>
-<p>每一層只依賴它下面的層：</p>
+<figure><img src="../images/architecture.svg" style="width:82%"><figcaption>圖 3-1　分層架構：箭頭是執行時的呼叫方向</figcaption></figure>
+<p><code>cmd</code> 透過抽象類別 <code>CmdExec</code> 呼叫指令，由 <code>cir</code> 實作，所以 <code>cmd</code> 不認識 <code>cir</code>；<code>core</code> 不認識閘，也不認識指令：</p>
 <table class="keep">
 <tr><th style="width:16%">層</th><th style="width:22%">目錄</th><th>責任</th></tr>
 <tr><td>前端</td><td><code>src/main/</code></td><td><code>main()</code> 建立所有物件；命令列迴圈；<code>GuiServer</code> 與內嵌網頁</td></tr>

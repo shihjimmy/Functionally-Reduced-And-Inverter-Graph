@@ -152,8 +152,9 @@ print the specified error message and leave the circuit unchanged.
      simulation, classes, SAT sweeping)  independent checker
 ```
 
-Dependencies only point downward: the `cmd` layer knows nothing about circuits, so it could be
-reused as is. **The GUI never calls circuit code directly** — every button sends a command string
+The arrows are calls. Knowledge goes the other way at one point: `cmd` does not know that circuits
+exist. It calls the abstract class `CmdExec`, and the `cir` commands implement it, so `cir` depends on
+`cmd` and never the reverse. `core` knows neither gates nor commands. **The GUI never calls circuit code directly** — every button sends a command string
 through the same `CmdParser` as the keyboard, and circuit data comes back from the `CIRJson`
 command. The CLI and the GUI therefore cannot behave differently.
 

@@ -29,6 +29,8 @@ scripts/ab_bench.sh 舊執行檔 新執行檔 電路 "流程"            # 兩�
 記憶體：sim13 的 fraig 流程 36 MB（參考 50 MB），加上 CIRVerify 是 56 MB。
 sim13 的 fraig 流程加 CIRVerify 共 1.3 秒。
 
+**正確性**：`tests.fraig/` 的 44 個電路化簡後，都由參考程式（`scripts/check_equiv.sh`）獨立證明與原電路等價。
+
 ## 速度從哪裡來
 
 | 做法 | 為什麼有效 |
